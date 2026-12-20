@@ -10,6 +10,8 @@ Tested on one real PS2 with a plug-in BlueRetro, running v1.7.3 (`psx_external`)
 With our [fixed BlueRetro](Fixed-BlueRetro.md), based on v25.04:
 
 - Reconnecting after the board restarts while the PS2 is on, 12 times out of 12
+- Reconnecting by itself after the PS2 is turned off and on
+- Button presses from a DualSense connected by USB
 
 Known problem:
 
@@ -20,7 +22,7 @@ Not yet confirmed on a console:
 - Installing the board firmware or the fixed BlueRetro from the browser
 - Installing the fixed BlueRetro with `install.py`. We used the same files and steps with our own tool
 - The fixed BlueRetro on a board installed inside a console (HW2)
-- Playing games with the fixed BlueRetro
+- Playing whole games with the fixed BlueRetro
 - The `stick` command
 - A DualSense over Bluetooth
 - Xbox controllers
