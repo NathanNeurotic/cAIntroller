@@ -1,0 +1,416 @@
+// ps2pad: drives the USB-to-Bluetooth gamepad board in bridge/, merges in the person's own
+// controller, and captures the OBS window so the caller can see the console.
+// Build with build.ps1 (uses the C# compiler included with Windows).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Pipes;
+using System.IO.Ports;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+using Windows.Foundation;
+using Windows.Devices.Enumeration;
+
+static class Program
+{
+    const string PipeName = "ps2pad";
+
+    // Bit positions follow BlueRetro's default generic-HID button table.
+    static readonly Dictionary<string, int> Buttons = new Dictionary<string, int> {
+        {"cross",0},{"circle",1},{"square",3},{"triangle",4},
+        {"l1",6},{"r1",7},{"l2",8},{"r2",9},
+        {"select",10},{"start",11},{"l3",13},{"r3",14}
+    };
+
+    static readonly byte[] state = { 128, 128, 128, 128, 0, 0, 0 };
+
+    static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length == 0) { Usage(); return 2; }
+            if (args[0] == "serve") return Serve(args.Length > 1 ? args[1] : null);
+            if (args[0] == "shot") return Shot(args.Length > 1 ? args[1] : "ps2.png");
+            return Send(string.Join(" ", args));
+        }
+        catch (Exception e) { Console.Error.WriteLine("ERROR " + e.GetBaseException().Message); return 1; }
+    }
+
+    static void Usage()
+    {
+        Console.WriteLine("ps2pad serve [COM5]                  run the controller (keep it running)");
+        Console.WriteLine("ps2pad status                        is the BlueRetro connected?");
+        Console.WriteLine("ps2pad press BUTTON[+BUTTON] [MS]    press and release (default 100 ms)");
+        Console.WriteLine("ps2pad seq BUTTON BUTTON ...         press several in order");
+        Console.WriteLine("ps2pad stick l|r X Y MS              tilt a stick, -100..100, then centre it");
+        Console.WriteLine("ps2pad release                       let go of everything");
+        Console.WriteLine("ps2pad shot FILE.png                 save the OBS window");
+        Console.WriteLine("ps2pad stop                          end serve");
+        Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
+    }
+
+    static void Log(string s) { Console.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff ") + s); Console.Out.Flush(); }
+    static volatile string link = "NO BOARD";
+    static SerialPort port;
+
+    static int Serve(string name)
+    {
+        new Thread(() => BoardLoop(name)) { IsBackground = true }.Start();
+        LocalPads.Start(Log);
+        new Thread(Pump) { IsBackground = true }.Start();
+        while (true)
+        {
+            using (var pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1))
+            {
+                pipe.WaitForConnection();
+                try
+                {
+                    var rd = new StreamReader(pipe); var wr = new StreamWriter(pipe);
+                    string line = rd.ReadLine() ?? "";
+                    string ans;
+                    try { ans = Handle(line.Trim().ToLowerInvariant()); }
+                    catch (Exception x) { Neutral(); ans = "ERROR " + x.GetBaseException().Message; }
+                    Log(line + " -> " + ans);
+                    wr.WriteLine(ans); wr.Flush(); pipe.WaitForPipeDrain();
+                    if (line.Trim() == "stop") return 0;
+                }
+                catch (IOException) { Neutral(); }
+            }
+        }
+    }
+
+    // Keeps the board's USB port open and follows its status lines.
+    static void BoardLoop(string name)
+    {
+        string last = "";
+        while (true)
+        {
+            SerialPort p = null;
+            try
+            {
+                string n = name;
+                if (n == null)
+                {
+                    var all = SerialPort.GetPortNames().Distinct().ToArray();
+                    if (all.Length != 1) throw new Exception(all.Length == 0 ? "board is not plugged in"
+                        : "several serial ports, run 'ps2pad serve COMx' with one of: " + string.Join(" ", all));
+                    n = all[0];
+                }
+                // DTR and RTS are wired to the board's reset and BOOT pins, so leave them off.
+                p = new SerialPort(n, 115200) { DtrEnable = false, RtsEnable = false, NewLine = "\n", ReadTimeout = 3000, WriteTimeout = 500 };
+                p.Open();
+                lock (sendLock) port = p;
+                Log("board open on " + n); last = "";
+                while (true)
+                {
+                    string l;
+                    lock (sendLock) p.Write("?\n");
+                    l = p.ReadLine().Trim();
+                    if (l.StartsWith("S ")) { if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2)); link = l.Substring(2); Thread.Sleep(200); }
+                    else if (l.Length > 0) Log("board: " + l);
+                }
+            }
+            catch (Exception e)
+            {
+                link = "NO BOARD";
+                string m = e.GetBaseException().Message;
+                if (m != last) Log("board: " + m);
+                last = m;
+            }
+            lock (sendLock) { port = null; if (p != null) try { p.Dispose(); } catch { } }
+            Thread.Sleep(1000);
+        }
+    }
+
+    static readonly object sendLock = new object();
+    static byte[] lastSent = new byte[7];
+
+    // Agent commands and the person's own controller are merged into one report:
+    // buttons and directions are combined, and the stick pushed furthest wins.
+    static byte[] Merged()
+    {
+        var o = (byte[])state.Clone();
+        foreach (var h in LocalPads.Read())
+        {
+            for (int i = 0; i < 4; i += 2)
+            {
+                int hx = h[i] - 128, hy = h[i + 1] - 128, ox = o[i] - 128, oy = o[i + 1] - 128;
+                int hm = hx * hx + hy * hy;
+                if (hm > 20 * 20 && hm > ox * ox + oy * oy) { o[i] = h[i]; o[i + 1] = h[i + 1]; }
+            }
+            o[4] = DirsToHat(HatToDirs(o[4]) | HatToDirs(h[4]));
+            o[5] |= h[5]; o[6] |= h[6];
+        }
+        return o;
+    }
+    // Directions: 1 up, 2 right, 4 down, 8 left. Opposites cancel.
+    static int HatToDirs(int hat) { return new[] { 0, 1, 3, 2, 6, 4, 12, 8, 9 }[hat]; }
+    public static byte DirsToHat(int d)
+    {
+        if ((d & 5) == 5) d &= ~5;
+        if ((d & 10) == 10) d &= ~10;
+        return (byte)Array.IndexOf(new[] { 0, 1, 3, 2, 6, 4, 12, 8, 9 }, d);
+    }
+
+    static readonly Stopwatch sinceSend = Stopwatch.StartNew();
+    static bool Notify()
+    {
+        lock (sendLock)
+        {
+            if (port == null) return false;
+            var m = Merged();
+            try { port.Write("R" + BitConverter.ToString(m).Replace("-", "") + "\n"); }
+            catch (Exception) { return false; }
+            lastSent = m; sinceSend.Restart();
+            return link == "CONNECTED";
+        }
+    }
+    // Sends every change at once, and repeats the state so the board knows the PC is alive.
+    static void Pump()
+    {
+        while (true)
+        {
+            Thread.Sleep(8);
+            if (port != null && (sinceSend.ElapsedMilliseconds > 100 || !Merged().SequenceEqual(lastSent))) Notify();
+        }
+    }
+    static void Neutral()
+    {
+        state[0] = state[1] = state[2] = state[3] = 128; state[4] = state[5] = state[6] = 0;
+        try { Notify(); } catch { }
+    }
+
+    static void SetButtons(string combo)
+    {
+        int bits = 0; bool u = false, r = false, dn = false, l = false;
+        foreach (var raw in combo.Split('+'))
+        {
+            string b = raw == "x" ? "cross" : raw == "o" ? "circle" : raw;
+            if (b == "up") u = true; else if (b == "right") r = true; else if (b == "down") dn = true; else if (b == "left") l = true;
+            else if (Buttons.ContainsKey(b)) bits |= 1 << Buttons[b];
+            else throw new Exception("unknown button '" + raw + "'");
+        }
+        if ((u && dn) || (l && r)) throw new Exception("opposite directions");
+        int hat = u ? (r ? 2 : l ? 8 : 1) : dn ? (r ? 4 : l ? 6 : 5) : r ? 3 : l ? 7 : 0;
+        state[4] = (byte)hat; state[5] = (byte)bits; state[6] = (byte)(bits >> 8);
+    }
+
+    static string Press(string combo, int ms)
+    {
+        SetButtons(combo);
+        bool ok = Notify(); Thread.Sleep(ms); Neutral();
+        return ok ? "OK" : "ERROR report not delivered";
+    }
+
+    static string Handle(string line)
+    {
+        var a = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (a.Length == 0) return "ERROR empty command";
+        if (a[0] == "status") return link + ", your controllers: " + LocalPads.Names();
+        if (a[0] == "stop") { Neutral(); return "OK"; }
+        if (link != "CONNECTED") return "ERROR BlueRetro is not connected: " + link;
+        if (a[0] == "release") { Neutral(); return "OK"; }
+        if (a[0] == "press" && a.Length >= 2) return Press(a[1], Ms(a.Length > 2 ? a[2] : "100"));
+        if (a[0] == "seq" && a.Length >= 2)
+        {
+            foreach (var b in a.Skip(1)) { var r = Press(b, 100); if (r != "OK") return r; Thread.Sleep(200); }
+            return "OK";
+        }
+        if (a[0] == "stick" && a.Length == 5)
+        {
+            int at = a[1] == "l" ? 0 : a[1] == "r" ? 2 : -1;
+            if (at < 0) return "ERROR stick must be l or r";
+            state[at] = Axis(a[2]); state[at + 1] = Axis(a[3]);
+            bool ok = Notify(); Thread.Sleep(Ms(a[4])); Neutral();
+            return ok ? "OK" : "ERROR report not delivered";
+        }
+        return "ERROR unknown command";
+    }
+    static int Ms(string s) { return Math.Max(20, Math.Min(10000, int.Parse(s))); }
+    static byte Axis(string s) { return (byte)Math.Max(0, Math.Min(255, 128 + int.Parse(s) * 127 / 100)); }
+
+    static int Send(string line)
+    {
+        using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut))
+        {
+            try { pipe.Connect(3000); }
+            catch (TimeoutException) { Console.WriteLine("ERROR 'ps2pad serve' is not running, or is busy"); return 1; }
+            var wr = new StreamWriter(pipe); wr.WriteLine(line); wr.Flush();
+            string ans = new StreamReader(pipe).ReadLine() ?? "ERROR no answer";
+            Console.WriteLine(ans);
+            return ans.StartsWith("ERROR") ? 1 : 0;
+        }
+    }
+
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+    struct RECT { public int L, T, R, B; }
+
+    static int Shot(string file)
+    {
+        SetProcessDPIAware();
+        var p = Process.GetProcessesByName("obs64").FirstOrDefault(x => x.MainWindowHandle != IntPtr.Zero);
+        if (p == null) throw new Exception("OBS is not open");
+        if (IsIconic(p.MainWindowHandle)) throw new Exception("OBS is minimized; restore it");
+        RECT r; GetWindowRect(p.MainWindowHandle, out r);
+        using (var bmp = new Bitmap(r.R - r.L, r.B - r.T))
+        {
+            bool ok;
+            using (var g = Graphics.FromImage(bmp))
+            {
+                IntPtr dc = g.GetHdc();
+                ok = PrintWindow(p.MainWindowHandle, dc, 2);
+                g.ReleaseHdc(dc);
+            }
+            if (!ok) throw new Exception("window capture failed");
+            bmp.Save(file, ImageFormat.Png);
+        }
+        Console.WriteLine("OK " + Path.GetFullPath(file));
+        return 0;
+    }
+}
+
+// Reads the person's own controllers. Both paths work while other windows have focus.
+static class LocalPads
+{
+    class Pad { public string Name; public byte[] State; }
+    static readonly Dictionary<string, Pad> sony = new Dictionary<string, Pad>();
+    static Action<string> log;
+
+    public static void Start(Action<string> logger)
+    {
+        log = logger;
+        new Thread(FindSony) { IsBackground = true }.Start();
+        new Thread(PollXbox) { IsBackground = true }.Start();
+    }
+    static readonly byte[][] xbox = new byte[4][];
+    public static List<byte[]> Read()
+    {
+        var l = xbox.Where(x => x != null).ToList();
+        lock (sony) l.AddRange(sony.Values.Where(p => p.State != null).Select(p => p.State));
+        return l;
+    }
+    public static string Names()
+    {
+        var n = new List<string>();
+        for (int i = 0; i < 4; i++) if (xbox[i] != null) n.Add("Xbox pad " + (i + 1));
+        lock (sony) n.AddRange(sony.Values.Where(p => p.State != null).Select(p => p.Name));
+        return n.Count == 0 ? "none" : string.Join(", ", n);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct XState { public uint Packet; public ushort Buttons; public byte LT, RT; public short LX, LY, RX, RY; }
+    [DllImport("xinput1_4.dll")] static extern uint XInputGetState(uint i, out XState s);
+
+    static byte Stick(short v, bool flip) { int x = (v + 32768) >> 8; return (byte)(flip ? 255 - x : x); }
+    static void PollXbox()
+    {
+        int tick = 0;
+        while (true)
+        {
+            for (uint i = 0; i < 4; i++)
+            {
+                // Empty slots are slow to query, so check them about once a second.
+                if (xbox[i] == null && tick % 128 != 0) continue;
+                XState x;
+                if (XInputGetState(i, out x) != 0) { if (xbox[i] != null) log("Xbox pad gone"); xbox[i] = null; continue; }
+                if (xbox[i] == null) log("Xbox pad " + (i + 1) + " found");
+                int w = x.Buttons, b = 0;
+                int d = ((w & 1) != 0 ? 1 : 0) | ((w & 8) != 0 ? 2 : 0) | ((w & 2) != 0 ? 4 : 0) | ((w & 4) != 0 ? 8 : 0);
+                if ((w & 0x1000) != 0) b |= 1 << 0;   // A = cross
+                if ((w & 0x2000) != 0) b |= 1 << 1;   // B = circle
+                if ((w & 0x4000) != 0) b |= 1 << 3;   // X = square
+                if ((w & 0x8000) != 0) b |= 1 << 4;   // Y = triangle
+                if ((w & 0x0100) != 0) b |= 1 << 6;
+                if ((w & 0x0200) != 0) b |= 1 << 7;
+                if (x.LT > 40) b |= 1 << 8;
+                if (x.RT > 40) b |= 1 << 9;
+                if ((w & 0x0020) != 0) b |= 1 << 10;
+                if ((w & 0x0010) != 0) b |= 1 << 11;
+                if ((w & 0x0040) != 0) b |= 1 << 13;
+                if ((w & 0x0080) != 0) b |= 1 << 14;
+                xbox[i] = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
+                    Program.DirsToHat(d), (byte)b, (byte)(b >> 8) };
+            }
+            tick++; Thread.Sleep(8);
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string n, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr t);
+
+    static void FindSony()
+    {
+        const string sel = "System.Devices.InterfaceClassGuid:=\"{4D1E55B2-F16F-11CF-88CB-001111000030}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True";
+        while (true)
+        {
+            try
+            {
+                var op = DeviceInformation.FindAllAsync(sel);
+                while (op.Status == AsyncStatus.Started) Thread.Sleep(20);
+                foreach (var d in op.GetResults())
+                {
+                    string id = d.Id.ToLowerInvariant();
+                    // DualSense and DualSense Edge, by USB or Bluetooth
+                    if (!id.Contains("054c") || !(id.Contains("pid_0ce6") || id.Contains("pid&0ce6") || id.Contains("pid_0df2") || id.Contains("pid&0df2"))) continue;
+                    lock (sony) { if (sony.ContainsKey(id)) continue; }
+                    var h = CreateFileW(d.Id, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    if (h.IsInvalid) continue;
+                    bool usb = id.Contains("vid_054c");
+                    var p = new Pad { Name = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")" };
+                    lock (sony) sony[id] = p;
+                    log(p.Name + " found");
+                    string key = id;
+                    new Thread(() => ReadSony(key, p, h, usb)) { IsBackground = true }.Start();
+                }
+            }
+            catch (Exception e) { log("controller search: " + e.GetBaseException().Message); }
+            Thread.Sleep(3000);
+        }
+    }
+    static void ReadSony(string id, Pad p, SafeFileHandle h, bool usb)
+    {
+        int[] hats = { 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0 };
+        try
+        {
+            using (var f = new FileStream(h, FileAccess.Read, 1, false))
+            {
+                var r = new byte[547];
+                while (true)
+                {
+                    int n = f.Read(r, 0, r.Length);
+                    if (n <= 0) break;
+                    int st, bt; // where the sticks and the button bytes start
+                    if (r[0] == 0x31) { st = 2; bt = 9; }
+                    else if (r[0] == 0x01 && usb) { st = 1; bt = 8; }
+                    else if (r[0] == 0x01) { st = 1; bt = 5; }
+                    else continue;
+                    int a = r[bt], c = r[bt + 1], b = 0;
+                    if ((a & 0x20) != 0) b |= 1 << 0;
+                    if ((a & 0x40) != 0) b |= 1 << 1;
+                    if ((a & 0x10) != 0) b |= 1 << 3;
+                    if ((a & 0x80) != 0) b |= 1 << 4;
+                    if ((c & 0x01) != 0) b |= 1 << 6;
+                    if ((c & 0x02) != 0) b |= 1 << 7;
+                    if ((c & 0x04) != 0) b |= 1 << 8;
+                    if ((c & 0x08) != 0) b |= 1 << 9;
+                    if ((c & 0x10) != 0) b |= 1 << 10;
+                    if ((c & 0x20) != 0) b |= 1 << 11;
+                    if ((c & 0x40) != 0) b |= 1 << 13;
+                    if ((c & 0x80) != 0) b |= 1 << 14;
+                    p.State = new byte[] { r[st], r[st + 1], r[st + 2], r[st + 3], (byte)hats[a & 15], (byte)b, (byte)(b >> 8) };
+                }
+            }
+        }
+        catch (Exception) { }
+        lock (sony) sony.Remove(id);
+        log(p.Name + " gone");
+    }
+}

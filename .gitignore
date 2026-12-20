@@ -1,0 +1,6 @@
+*.exe
+*.log
+*.bin
+.pio/
+backup/
+esptool-env/
