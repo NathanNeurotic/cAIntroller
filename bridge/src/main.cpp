@@ -5,7 +5,7 @@
 #include <NimBLEHIDDevice.h>
 #include <Update.h>
 
-static const char kVersion[] = "3";
+static const char kVersion[] = "4";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -41,6 +41,8 @@ static uint32_t lastLine = 0;
 static int neutralLeft = 0;
 static volatile bool dropLink = false;
 static volatile uint32_t advertised = 0;
+static volatile bool spare = true;  // which address was used last; the first try uses the real one
+static uint8_t ourKeys, theirKeys;
 
 struct ServerCb : NimBLEServerCallbacks {
     void onConnect(NimBLEServer *, NimBLEConnInfo &i) override {
@@ -51,9 +53,10 @@ struct ServerCb : NimBLEServerCallbacks {
         Serial.printf("I link up %s\n", i.getAddress().toString().c_str());
     }
     void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int reason) override {
-        connected = subscribed = false;
         Serial.printf("I link down %d\n", reason);
-        advertised = 0;  // loop() starts again with a new address
+        if (subscribed) spare = true;  // it worked, so use the real address again
+        connected = subscribed = false;
+        advertised = 0;  // loop() starts again
     }
     void onAuthenticationComplete(NimBLEConnInfo &i) override {
         Serial.printf("I paired encrypted=%d bonded=%d\n", i.isEncrypted(), i.isBonded());
@@ -102,18 +105,29 @@ static void update(const char *s) {
     ESP.restart();
 }
 
-// BlueRetro remembers every address it has seen and ignores it until it restarts,
-// so each attempt to connect needs a new one.
+// Normally the board uses its own address and saves the pairing, like any controller.
+// A BlueRetro set to manual pairing only accepts saved controllers.
+// After a failed pairing BlueRetro can ignore that address until it restarts, so the board
+// also tries a new address now and then. It saves nothing for those, because BlueRetro
+// only has room for 16 controllers.
 static void advertise() {
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
     adv->stop();
     if (connected) return;
-    uint8_t a[6];
-    esp_fill_random(a, sizeof a);
-    a[5] |= 0xC0;  // static random address
-    bool ok = NimBLEDevice::setOwnAddr(a) && NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM) && adv->start();
+    spare = !spare;
+    bool ok = true;
+    if (spare) {
+        uint8_t a[6];
+        esp_fill_random(a, sizeof a);
+        a[5] |= 0xC0;  // static random address
+        ok = NimBLEDevice::setOwnAddr(a);
+    }
+    NimBLEDevice::setSecurityAuth(!spare, false, false);  // BlueRetro pairs without MITM or SC
+    ble_hs_cfg.sm_our_key_dist = spare ? 0 : ourKeys;
+    ble_hs_cfg.sm_their_key_dist = spare ? 0 : theirKeys;
+    ok = NimBLEDevice::setOwnAddrType(spare ? BLE_OWN_ADDR_RANDOM : BLE_OWN_ADDR_PUBLIC) && ok && adv->start();
     advertised = millis() | 1;
-    Serial.printf("I waiting as %02x:%02x:%02x:%02x:%02x:%02x%s\n", a[5], a[4], a[3], a[2], a[1], a[0], ok ? "" : " FAILED");
+    Serial.printf("I waiting with %s address%s\n", spare ? "a new" : "its own", ok ? "" : " FAILED");
 }
 
 static void handleLine(const char *s, int n) {
@@ -146,12 +160,8 @@ void setup() {
     memcpy(want, kNeutral, 7);
     memcpy(sent, kNeutral, 7);
     NimBLEDevice::init("cAIntroller");
-    // Pair without saving keys. They would be useless with a new address each time,
-    // and would push other controllers out of BlueRetro's list.
-    NimBLEDevice::setSecurityAuth(false, false, false);
-    NimBLEDevice::setSecurityInitKey(0);
-    NimBLEDevice::setSecurityRespKey(0);
-    NimBLEDevice::deleteAllBonds();
+    ourKeys = ble_hs_cfg.sm_our_key_dist;
+    theirKeys = ble_hs_cfg.sm_their_key_dist;
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     NimBLEServer *server = NimBLEDevice::createServer();
     server->setCallbacks(&serverCb);
@@ -204,6 +214,6 @@ void loop() {
         Serial.println("I pairing did not finish, trying again");
         NimBLEDevice::getServer()->disconnect(linkHandle);
     }
-    if (!connected && (!advertised || millis() - advertised > 20000)) advertise();
+    if (!connected && (!advertised || millis() - advertised > (spare ? 5000 : 25000))) advertise();
     delay(1);
 }

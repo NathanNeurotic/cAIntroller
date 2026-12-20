@@ -9,7 +9,7 @@ Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`). BlueRetro v25.04 
 
 Known problem:
 
-- BlueRetro may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on and another Bluetooth device nearby is in pairing mode
+- BlueRetro may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on and another Bluetooth device nearby is in pairing mode. Setting BlueRetro to Manual pairing fixed this for us
 
 Not yet confirmed on a console:
 
