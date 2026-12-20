@@ -35,10 +35,16 @@ static class Program
         {
             if (args.Length == 0) { Usage(); return 2; }
             if (args[0] == "serve") return Serve(args.Length > 1 ? args[1] : null);
+            if (args[0] == "version") { Console.WriteLine("cAIntroller " + Version()); return 0; }
             if (args[0] == "shot") return Shot(args.Length > 1 ? args[1] : "ps2.png");
             return Send(string.Join(" ", args));
         }
         catch (Exception e) { Console.Error.WriteLine("ERROR " + e.GetBaseException().Message); return 1; }
+    }
+
+    static string Version()
+    {
+        return FileVersionInfo.GetVersionInfo(System.Reflection.Assembly.GetExecutingAssembly().Location).ProductVersion;
     }
 
     static void Usage()
@@ -51,6 +57,7 @@ static class Program
         Console.WriteLine("caintroller release                       let go of everything");
         Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
         Console.WriteLine("caintroller stop                          end serve");
+        Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
 

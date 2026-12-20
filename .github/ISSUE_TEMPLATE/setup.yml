@@ -1,0 +1,21 @@
+name: Problem or test report
+description: Something is not working, or you tried something new
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what did the PS2 do?
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Output
+      description: What do `caintroller.exe version` and `caintroller.exe status` print? Add the start.cmd window if you can.
+      render: text
+  - type: input
+    id: hardware
+    attributes:
+      label: Your hardware
+      placeholder: PS2 model, BlueRetro version, ESP32 board, your own controller

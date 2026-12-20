@@ -1,0 +1,51 @@
+# How it works
+
+```
+agent or script -> caintroller.exe -> USB -> ESP32 -> Bluetooth -> BlueRetro -> PS2
+                                                                                 |
+agent or script <- caintroller shot <- OBS <- capture card <---------------------+
+```
+
+- **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB.
+- **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad.
+- **BlueRetro** pairs with it like any other controller, so it needs no changes.
+- **OBS** shows the capture card, and `shot` saves a picture of its window.
+
+The PC repeats the controller state about 10 times a second. If the board hears nothing for half a second, it lets go of every button.
+
+## Build it yourself
+
+The PC program uses the C# compiler that comes with Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+The firmware uses [PlatformIO](https://platformio.org/install/cli):
+
+```powershell
+pio run -d bridge
+pip install esptool==4.8.1
+python bridge/install.py COM5 600
+```
+
+## Changing the firmware
+
+The D-pad must stay first in the HID report. BlueRetro v1.7.3 guesses the controller type from the order of its inputs. With the sticks first it takes the board for a PS4 pad, and then "nothing pressed" reads as Up.
+
+## Serial protocol
+
+115200 baud, one line at a time. Leave DTR and RTS off, because they can reset the board.
+
+| Line | Direction | Meaning |
+|---|---|---|
+| `R` + 14 hex digits | to board | Left X, left Y, right X, right Y, D-pad, buttons low, buttons high |
+| `?` | to board | Ask for the status |
+| `S WAITING`, `S PAIRING`, `S CONNECTED` | from board | Status |
+| `I ...` | from board | Information for people |
+
+Sticks are centred at 128. The D-pad is 0 when released, then 1 to 8 clockwise from up.
+
+## Releases and docs
+
+Every push to `main` rebuilds the program and firmware, replaces the [rolling release](https://github.com/NathanNeurotic/cAIntroller/releases/latest), and updates the website and wiki. The guides on both are made from the `docs` folder, so edit that instead of the wiki.

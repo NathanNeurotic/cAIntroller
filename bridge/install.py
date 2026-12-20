@@ -1,7 +1,18 @@
-# Installs bridge/ on the USB board. Usage: install.py PORT [SECONDS_TO_WAIT]
+# Installs the firmware on the USB board. Usage: install.py PORT [SECONDS_TO_WAIT]
+# Needs: pip install esptool==4.8.1
+# Uses the ready-made files in a firmware folder beside it, or else your own PlatformIO build.
 # Restarts the board over and over until it comes up in download mode, beeps, then installs.
 # Hold BOOT until the beep if it does not get there by itself.
 import os, re, subprocess, sys, time, winsound, serial
+if len(sys.argv) < 2: sys.exit('usage: install.py PORT [SECONDS_TO_WAIT]')
+here = os.path.dirname(os.path.abspath(__file__))
+d = os.path.join(here, 'firmware', '')
+a0 = d + 'boot_app0.bin'
+if not os.path.isdir(d):
+    d = os.path.join(here, '.pio', 'build', 'bridge', '')
+    a0 = os.path.expanduser('~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin')
+for f in (d + 'bootloader.bin', d + 'partitions.bin', a0, d + 'firmware.bin'):
+    if not os.path.isfile(f): sys.exit('missing ' + f)
 port = sys.argv[1]; limit = float(sys.argv[2]) if len(sys.argv) > 2 else 60
 p = serial.Serial(); p.port = port; p.baudrate = 115200; p.timeout = 0.05
 p.dtr = False; p.rts = False; p.open()
@@ -22,12 +33,10 @@ while time.time() - t < limit and not ok:
 p.close()
 if not ok: sys.exit('never reached download mode in %d tries' % n)
 winsound.Beep(1200, 700)
-d = 'bridge/.pio/build/bridge/'
-a0 = os.path.expanduser('~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin')
 r = subprocess.run([sys.executable, '-m', 'esptool', '--chip', 'esp32', '--port', port, '--baud', '460800', '--before', 'no_reset',
     '--after', 'hard_reset', 'write_flash', '--flash_mode', 'dio', '--flash_size', '4MB', '0x1000', d + 'bootloader.bin',
     '0x8000', d + 'partitions.bin', '0xe000', a0, '0x10000', d + 'firmware.bin'], capture_output=True, text=True)
 print('\n'.join(l for l in r.stdout.splitlines() if re.search('MAC|verified|fatal|Hard', l)), flush=True)
-if r.returncode: sys.exit('install failed')
+if r.returncode: sys.exit('install failed\n' + r.stdout[-600:] + r.stderr[-600:])
 print('FLASH-OK', flush=True)
 for f in (1000, 1300, 1700): winsound.Beep(f, 200)
