@@ -1,0 +1,27 @@
+diff --git a/main/bluetooth/host.c b/main/bluetooth/host.c
+index 2e81290..ba76d60 100644
+--- a/main/bluetooth/host.c
++++ b/main/bluetooth/host.c
+@@ -538,6 +538,7 @@ reset_dev:
+     memset(&bt_adapter.data[dev_id].base, 0, sizeof(bt_adapter.data[0].base));
+     memset(device, 0, sizeof(*device));
+ 
++    device->acl_handle = BT_INVALID_HANDLE; /* Added by cAIntroller */
+     device->ids.id = dev_id;
+     device->ids.out_idx = dev_id;
+     device->ids.type = BT_NONE;
+diff --git a/main/bluetooth/host.h b/main/bluetooth/host.h
+index bfc7158..9727009 100644
+--- a/main/bluetooth/host.h
++++ b/main/bluetooth/host.h
+@@ -50,6 +50,10 @@ struct l2cap_chan {
+     uint16_t mtu;
+ };
+ 
++/* Changed by cAIntroller: the value of acl_handle until a device is connected. 0 is a real handle,
++ * so a device still connecting could be mistaken for the one already connected on handle 0. */
++#define BT_INVALID_HANDLE 0xFFFF
++
+ struct bt_dev {
+     int32_t flags;
+     struct bt_ids ids;

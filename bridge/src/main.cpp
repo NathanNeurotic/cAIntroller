@@ -5,7 +5,7 @@
 #include <NimBLEHIDDevice.h>
 #include <Update.h>
 
-static const char kVersion[] = "4";
+static const char kVersion[] = "5";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -42,12 +42,14 @@ static int neutralLeft = 0;
 static volatile bool dropLink = false;
 static volatile uint32_t advertised = 0;
 static volatile bool spare = true;  // which address was used last; the first try uses the real one
+static volatile bool spareUsed = true;  // BlueRetro has tried the spare address, so make a new one
 static uint8_t ourKeys, theirKeys;
 
 struct ServerCb : NimBLEServerCallbacks {
     void onConnect(NimBLEServer *, NimBLEConnInfo &i) override {
         linkHandle = i.getConnHandle();
         linkAt = millis();
+        if (spare) spareUsed = true;
         dropLink = false;
         connected = true;
         Serial.printf("I link up %s\n", i.getAddress().toString().c_str());
@@ -108,7 +110,8 @@ static void update(const char *s) {
 // Normally the board uses its own address and saves the pairing, like any controller.
 // A BlueRetro set to manual pairing only accepts saved controllers.
 // After a failed pairing BlueRetro can ignore that address until it restarts, so the board
-// also tries a new address now and then. It saves nothing for those, because BlueRetro
+// also tries a spare address now and then. It keeps that one until BlueRetro has tried it,
+// because BlueRetro can wait forever for an address that went away. It saves nothing for those, because BlueRetro
 // only has room for 16 controllers.
 static void advertise() {
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
@@ -116,18 +119,19 @@ static void advertise() {
     if (connected) return;
     spare = !spare;
     bool ok = true;
-    if (spare) {
+    if (spare && spareUsed) {
         uint8_t a[6];
         esp_fill_random(a, sizeof a);
         a[5] |= 0xC0;  // static random address
         ok = NimBLEDevice::setOwnAddr(a);
+        spareUsed = !ok;
     }
     NimBLEDevice::setSecurityAuth(!spare, false, false);  // BlueRetro pairs without MITM or SC
     ble_hs_cfg.sm_our_key_dist = spare ? 0 : ourKeys;
     ble_hs_cfg.sm_their_key_dist = spare ? 0 : theirKeys;
     ok = NimBLEDevice::setOwnAddrType(spare ? BLE_OWN_ADDR_RANDOM : BLE_OWN_ADDR_PUBLIC) && ok && adv->start();
     advertised = millis() | 1;
-    Serial.printf("I waiting with %s address%s\n", spare ? "a new" : "its own", ok ? "" : " FAILED");
+    Serial.printf("I waiting with %s address%s\n", spare ? "a spare" : "its own", ok ? "" : " FAILED");
 }
 
 static void handleLine(const char *s, int n) {

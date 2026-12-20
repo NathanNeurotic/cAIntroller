@@ -43,8 +43,45 @@ jobs:
           path: out
           if-no-files-found: error
 
+  # BlueRetro for the console side: v25.04 with our fix. See blueretro/README.md.
+  blueretro:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/darthcloud/idf-blueretro:v5.5.0_2024-12-02@sha256:5ed5f74fc353e68cc99cab20b9100547aaf1f9cf387185d25c483338a049f1c8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get BlueRetro v25.04 and apply the fix
+        run: |
+          git clone -q https://github.com/darthcloud/BlueRetro.git src
+          cd src
+          git checkout -q d05e6ad208b8ca048771b148494e5ee17a50c44c
+          git submodule update -q --init --recursive
+          git apply ../blueretro/*.patch
+      - name: Build
+        run: |
+          . $IDF_PATH/export.sh
+          cd src
+          for hw in hw1 hw2; do
+            rm -rf build sdkconfig
+            echo "v25.04-cAIntroller $hw ps2" > version.txt
+            cp configs/$hw/playstation sdkconfig
+            BR_HW=_$hw BR_SYS=_playstation idf.py reconfigure build
+            mkdir -p ../out/$hw
+            cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/ota_data_initial.bin build/BlueRetro_${hw}_playstation.bin ../out/$hw/
+          done
+          cp ../blueretro/README.md ../blueretro/LICENSE ../blueretro/*.patch ../out/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blueretro
+          path: out
+          if-no-files-found: error
+
   package:
-    needs: firmware
+    needs: [firmware, blueretro]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,6 +91,10 @@ jobs:
         with:
           name: firmware
           path: pkg/cAIntroller/firmware
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blueretro
+          path: pkg/cAIntroller/blueretro
       - name: Build and pack
         shell: pwsh
         run: |
