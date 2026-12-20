@@ -199,14 +199,26 @@ jobs:
           else
             gh release create rolling package/* --verify-tag --draft --title "$title" --notes-file notes.md
           fi
-          # GitHub only sets a release's date when a draft is published, so switch to draft and
-          # straight back. The release is hidden in between, so always publish again.
-          gh release edit rolling --draft=true || true
+          # GitHub only sets a release's date when a draft is published, so switch to draft here
+          # and publish again in the next step.
+          gh release edit rolling --draft=true || echo "::warning::Could not switch the release to draft, so its date may be out of date"
+      # The release is hidden while it is a draft, so this runs even if the build is cancelled.
+      - name: Publish the rolling release
+        if: always()
+        run: |
+          draft=
           for i in 1 2 3 4 5 6; do
-            if gh release edit rolling --draft=false --latest && [ "$(gh release view rolling --json isDraft --jq .isDraft)" = false ]; then exit 0; fi
+            if gh release edit rolling --draft=false --latest; then
+              draft=$(gh release view rolling --json isDraft --jq .isDraft) || draft=
+              if [ "$draft" = false ]; then exit 0; fi
+            fi
             sleep 10
           done
-          echo "The release is still a draft, so nobody can see it. Publish it by hand." >&2
+          if [ "$draft" = true ]; then
+            echo "::error::The release is still a draft, so nobody can see it. Publish it by hand."
+          else
+            echo "::error::Could not confirm that the release is public. Check it, and publish it by hand if it is a draft."
+          fi
           exit 1
 
   website:
