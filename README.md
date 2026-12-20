@@ -1,4 +1,4 @@
-# ps2-bt-pad
+# cAIntroller
 
 Let an AI agent, or any script, see and control a real PlayStation 2 from a Windows PC. You can keep your own controller in hand and play at the same time.
 
