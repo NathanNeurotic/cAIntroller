@@ -1,6 +1,6 @@
 # What has been tested
 
-Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`):
+Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`). BlueRetro v25.04 (`hw1_playstation`) also connects:
 
 - Agent commands: the whole D-pad, L1, R1, cross, circle and screenshots
 - Sharing control with a DualSense connected by USB, including its buttons and analog sticks
@@ -9,7 +9,7 @@ Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`):
 
 Known problem:
 
-- BlueRetro v1.7.3 may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on
+- BlueRetro may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on and another Bluetooth device nearby is in pairing mode
 
 Not yet confirmed on a console:
 
@@ -17,7 +17,7 @@ Not yet confirmed on a console:
 - The `stick` command
 - A DualSense over Bluetooth
 - Xbox controllers
-- Newer BlueRetro versions, which should work going by their source
+- Other BlueRetro versions, which should work going by their source
 - Other consoles that BlueRetro supports
 
 If you try one of these, please [say how it went](https://github.com/NathanNeurotic/cAIntroller/issues/new/choose).

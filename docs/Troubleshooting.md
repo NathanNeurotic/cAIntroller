@@ -20,9 +20,9 @@ After turning on the PS2, it should connect by itself. You do not need to touch 
 
 ## It stops connecting after the board restarts
 
-If the board restarts while the PS2 is on, for example after a firmware update or when its USB cable is unplugged, BlueRetro v1.7.3 may not reconnect. Restart the BlueRetro as above.
+If the board restarts while the PS2 is on, for example after a firmware update or when its USB cable is unplugged, BlueRetro may not reconnect. Restart the BlueRetro as above.
 
-The likely cause is a freeze in BlueRetro's Bluetooth code that was [fixed in v1.9](https://github.com/darthcloud/BlueRetro/commit/37fd4bfb597e7709b3cff5a574f95cf0bbbbebb6). We have not tested newer BlueRetro versions with cAIntroller yet.
+We traced this to another Bluetooth device nearby that was in pairing mode. BlueRetro tries to connect to it, can mix it up with the board, and then stops looking. Turn off pairing mode on keyboards, remotes, controllers and TVs nearby. We saw this with BlueRetro v1.7.3 and v25.04.
 
 ## Several serial ports
 
