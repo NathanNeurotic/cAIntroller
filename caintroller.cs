@@ -1,4 +1,4 @@
-// ps2pad: drives the USB-to-Bluetooth gamepad board in bridge/, merges in the person's own
+// caintroller: drives the USB-to-Bluetooth gamepad board in bridge/, merges in the person's own
 // controller, and captures the OBS window so the caller can see the console.
 // Build with build.ps1 (uses the C# compiler included with Windows).
 using System;
@@ -18,7 +18,7 @@ using Windows.Devices.Enumeration;
 
 static class Program
 {
-    const string PipeName = "ps2pad";
+    const string PipeName = "caintroller";
 
     // Bit positions follow BlueRetro's default generic-HID button table.
     static readonly Dictionary<string, int> Buttons = new Dictionary<string, int> {
@@ -43,14 +43,14 @@ static class Program
 
     static void Usage()
     {
-        Console.WriteLine("ps2pad serve [COM5]                  run the controller (keep it running)");
-        Console.WriteLine("ps2pad status                        is the BlueRetro connected?");
-        Console.WriteLine("ps2pad press BUTTON[+BUTTON] [MS]    press and release (default 100 ms)");
-        Console.WriteLine("ps2pad seq BUTTON BUTTON ...         press several in order");
-        Console.WriteLine("ps2pad stick l|r X Y MS              tilt a stick, -100..100, then centre it");
-        Console.WriteLine("ps2pad release                       let go of everything");
-        Console.WriteLine("ps2pad shot FILE.png                 save the OBS window");
-        Console.WriteLine("ps2pad stop                          end serve");
+        Console.WriteLine("caintroller serve [COM5]                  run the controller (keep it running)");
+        Console.WriteLine("caintroller status                        is the BlueRetro connected?");
+        Console.WriteLine("caintroller press BUTTON[+BUTTON] [MS]    press and release (default 100 ms)");
+        Console.WriteLine("caintroller seq BUTTON BUTTON ...         press several in order");
+        Console.WriteLine("caintroller stick l|r X Y MS              tilt a stick, -100..100, then centre it");
+        Console.WriteLine("caintroller release                       let go of everything");
+        Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
+        Console.WriteLine("caintroller stop                          end serve");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
 
@@ -98,7 +98,7 @@ static class Program
                 {
                     var all = SerialPort.GetPortNames().Distinct().ToArray();
                     if (all.Length != 1) throw new Exception(all.Length == 0 ? "board is not plugged in"
-                        : "several serial ports, run 'ps2pad serve COMx' with one of: " + string.Join(" ", all));
+                        : "several serial ports, run 'caintroller serve COMx' with one of: " + string.Join(" ", all));
                     n = all[0];
                 }
                 // DTR and RTS are wired to the board's reset and BOOT pins, so leave them off.
@@ -239,7 +239,7 @@ static class Program
         using (var pipe = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut))
         {
             try { pipe.Connect(3000); }
-            catch (TimeoutException) { Console.WriteLine("ERROR 'ps2pad serve' is not running, or is busy"); return 1; }
+            catch (TimeoutException) { Console.WriteLine("ERROR 'caintroller serve' is not running, or is busy"); return 1; }
             var wr = new StreamWriter(pipe); wr.WriteLine(line); wr.Flush();
             string ans = new StreamReader(pipe).ReadLine() ?? "ERROR no answer";
             Console.WriteLine(ans);

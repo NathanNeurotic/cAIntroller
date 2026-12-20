@@ -2,12 +2,12 @@
 
 Let an AI agent, or any script, see and control a real PlayStation 2 from a Windows PC. You can keep your own controller in hand and play at the same time.
 
-![A PS2 menu, captured through OBS by ps2pad](docs/screen.png)
+![A PS2 menu, captured through OBS by caintroller](docs/screen.png)
 
 ```
-agent or script -> ps2pad.exe -> USB -> ESP32 -> Bluetooth -> BlueRetro -> PS2
-                                                                            |
-agent or script <- ps2pad shot <- OBS <- capture card <---------------------+
+agent or script -> caintroller.exe -> USB -> ESP32 -> Bluetooth -> BlueRetro -> PS2
+                                                                                 |
+agent or script <- caintroller shot <- OBS <- capture card <---------------------+
 ```
 
 The ESP32 pretends to be an ordinary Bluetooth gamepad, so the BlueRetro in the console needs no changes. A separate board is used because Windows does not let programs advertise themselves as a gamepad.
@@ -44,15 +44,15 @@ python bridge/install.py COM5 600
 **3. Run it.** Turn off other controllers paired to the BlueRetro so that it is searching, then leave this running:
 
 ```powershell
-.\ps2pad.exe serve COM5
+.\caintroller.exe serve COM5
 ```
 
 **4. Try it** from a second window. OBS must be open and not minimized.
 
 ```powershell
-.\ps2pad.exe status
-.\ps2pad.exe press down
-.\ps2pad.exe shot screen.png
+.\caintroller.exe status
+.\caintroller.exe press down
+.\caintroller.exe shot screen.png
 ```
 
 ## Using it with an agent

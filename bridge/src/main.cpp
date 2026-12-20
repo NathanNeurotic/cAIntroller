@@ -88,7 +88,7 @@ void setup() {
     Serial.begin(115200);
     memcpy(want, kNeutral, 7);
     memcpy(sent, kNeutral, 7);
-    NimBLEDevice::init("PS2 Agent Pad");
+    NimBLEDevice::init("cAIntroller");
     NimBLEDevice::setSecurityAuth(true, false, false);  // BlueRetro pairs without MITM or SC
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     NimBLEServer *server = NimBLEDevice::createServer();
