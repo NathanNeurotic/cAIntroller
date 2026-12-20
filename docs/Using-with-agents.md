@@ -22,6 +22,8 @@ You can leave `start.cmd` running and use the console normally between agent ses
 
 ## Stay in charge
 
-An agent can press anything you can, including "format" and "delete". Keep an eye on it, back up memory cards you care about, and let only one agent control the console at a time.
+> **An agent can press anything you can**
+>
+> That includes "format" and "delete". Keep an eye on it, back up memory cards you care about, and let only one agent control the console at a time.
 
 To stop it, close the `start.cmd` window. All buttons are let go within about half a second.

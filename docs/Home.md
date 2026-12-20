@@ -12,11 +12,13 @@ cAIntroller lets an AI agent, or any script, see and control a real PlayStation 
 
 ## Reference
 
+- [Downloads](Downloads.md)
 - [Installing the board firmware](Install-firmware.md)
 - [Commands](Commands.md)
 - [Troubleshooting](Troubleshooting.md)
 - [How it works](How-it-works.md)
 - [What has been tested](What-works.md)
+- [Credits](Credits.md)
 
 ## Get help
 

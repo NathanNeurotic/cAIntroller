@@ -4,3 +4,4 @@
 .pio/
 backup/
 esptool-env/
+/*.png

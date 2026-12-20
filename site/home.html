@@ -1,0 +1,57 @@
+<div class="hero">
+<img class="hero-banner" src="assets/banner.png" alt="cAIntroller" width="1200" height="600">
+<h1>cAIntroller <span class="g">Documentation</span></h1>
+<div class="sys-strip">
+  <div class="sys-strip-row">
+    <span class="sys-pill">REAL PS2</span>
+    <span class="sys-pill">BLUERETRO</span>
+    <span class="sys-pill">ESP32</span>
+    <span class="sys-pill">OBS STUDIO</span>
+  </div>
+  <div class="sys-strip-row">
+    <span class="sys-pill">WINDOWS 10 / 11</span>
+    <span class="sys-pill">DUALSENSE &middot; XBOX</span>
+  </div>
+</div>
+<div class="btn-row">
+  <a class="btn" href="getting-started.html"><span class="icon icon-start"></span>Getting started</a>
+  <a class="btn ghost" href="downloads.html"><span class="icon icon-releases"></span>Downloads</a>
+</div>
+</div>
+
+<div class="callout info"><div class="h">What is cAIntroller?</div>
+<b>cAIntroller</b> lets an AI agent, or any script, see and control a real PlayStation 2 from a Windows PC. Connect your own controller to the PC and you can play at the same time.
+</div>
+
+<div class="callout amber"><div class="h">An agent can press anything you can</div>
+That includes "format" and "delete". Keep an eye on it, and back up memory cards you care about. See <a href="using-with-agents.html#stay-in-charge">Stay in charge</a>.
+</div>
+
+<h2 id="how">How a button press gets there</h2>
+<ol class="steps">
+  <li class="step"><b>Your agent</b>Runs a command such as <code>press cross</code>.</li>
+  <li class="step"><b>cAIntroller</b>Adds your own controller's input and sends it over USB.</li>
+  <li class="step"><b>An ESP32 board</b>Acts as an ordinary Bluetooth gamepad.</li>
+  <li class="step"><b>BlueRetro</b>Passes the input to the PS2.</li>
+  <li class="step"><b>OBS</b>Shows the result from your capture device, and the agent takes a picture.</li>
+</ol>
+<img src="assets/screen.png" alt="A PS2 settings menu, captured by cAIntroller" width="832" height="468" style="max-width:100%;height:auto">
+
+<h2 id="need">What you need</h2>
+<ul class="checklist">
+  <li><b>A PS2 with a <a href="https://github.com/darthcloud/BlueRetro">BlueRetro</a> adapter</b></li>
+  <li><b>A second, original ESP32 board</b> connected to the PC by USB</li>
+  <li><b>A video capture device</b>, shown in <a href="https://obsproject.com/">OBS Studio</a></li>
+  <li><b>Windows 10 or 11</b></li>
+  <li><b>Optional:</b> a DualSense or Xbox controller, to play alongside the agent</li>
+</ul>
+
+<h2 id="quick-links">Explore the documentation</h2>
+<div class="cards">
+  <article class="card"><h3><a href="getting-started.html">Getting Started &rarr;</a></h3><p>From a box of parts to your first button press.</p></article>
+  <article class="card"><h3><a href="install-firmware.html">Board Firmware &rarr;</a></h3><p>Install it from your browser, with no extra software.</p></article>
+  <article class="card"><h3><a href="using-with-agents.html">Using It with an Agent &rarr;</a></h3><p>The prompt to give your agent, and how to play together.</p></article>
+  <article class="card"><h3><a href="commands.html">Commands &rarr;</a></h3><p>Press buttons, tilt sticks, take pictures and write scripts.</p></article>
+  <article class="card"><h3><a href="troubleshooting.html">Troubleshooting &rarr;</a></h3><p>What each status means, and how to reconnect.</p></article>
+  <article class="card"><h3><a href="what-works.html">What Has Been Tested &rarr;</a></h3><p>What is confirmed on a real console, and what still needs testers.</p></article>
+</div>

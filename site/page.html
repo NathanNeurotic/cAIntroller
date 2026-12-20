@@ -1,17 +1,55 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
-<title>{title} - cAIntroller</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wght@400;600;750&display=swap">
-<link rel="stylesheet" href="style.css">
-</head>
-<body>
-<header class="bar"><a class="name" href="index.html">cAIntroller</a><a href="https://github.com/NathanNeurotic/cAIntroller">GitHub</a></header>
-<div class="doc">
-<nav aria-label="Documentation">{nav}</nav>
-<main>{body}</main>
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<meta name="description" content="{desc}">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<meta property="og:site_name" content="cAIntroller Docs">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{title}">
+<meta property="og:description" content="{desc}">
+<meta property="og:image" content="https://nathanneurotic.github.io/cAIntroller/assets/banner.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://nathanneurotic.github.io/cAIntroller/assets/banner.png">
+<link rel="stylesheet" href="assets/style.css">
+</head><body data-base="">
+<header class="topbar">
+  <button class="menu-btn" aria-label="Menu">☰</button>
+  <a class="brand" href="index.html" style="text-transform:none">
+    <span class="psbtns"><i class="tri">&#9651;</i><i class="cir">&#9711;</i><i class="cro">&#10005;</i><i class="squ">&#9633;</i></span>
+    cAIntroller <small>DOCS</small></a>
+  <div class="topbar-actions">
+    <a class="topbar-btn primary" href="downloads.html" title="Downloads"><span class="icon icon-releases"></span>Downloads</a>
+    <a class="topbar-btn" href="https://github.com/NathanNeurotic/cAIntroller" target="_blank" rel="noopener" title="GitHub Repository"><span class="icon icon-github"></span>GitHub</a>
+  </div>
+  <div class="search">
+    <span class="ico"></span>
+    <input id="q" type="search" placeholder="Search setup, commands, agents…  ( / )" autocomplete="off">
+    <kbd>/</kbd>
+    <div id="results"></div>
+  </div>
+</header>
+<canvas id="ps2-orbs" class="ps2-orbs-canvas" aria-hidden="true"></canvas>
+<div class="layout">
+  <nav class="sidebar">
+    <div class="sidebar-brand-sub">PLAYSTATION 2 // CAINTROLLER</div>
+{nav}
+    <h4>Family</h4>
+    <a href="https://nathanneurotic.github.io/RiptOPL/"><span class="icon icon-play"></span>RiptOPL Docs ↗</a>
+    <a href="https://nathanneurotic.github.io/PS2-Servers/"><span class="icon icon-netboot"></span>PS2 Servers Docs ↗</a>
+    <a href="https://nathanneurotic.github.io/POPSLoader/"><span class="icon icon-book"></span>POPStarter Docs ↗</a>
+  </nav>
+  <main class="content">
+{body}
+</main>
+  <aside class="toc"><div class="toc-h">On this page</div><nav id="toc-nav"></nav></aside>
 </div>
-</body>
-</html>
+<footer>
+  <p><b>cAIntroller Documentation</b> &mdash; See and control a real PlayStation 2 from a Windows PC.
+  See <a href="credits.html">Credits</a>. Website from {version}.</p>
+  <p class="prov-inline">Sister documentation projects:
+  <a href="https://nathanneurotic.github.io/RiptOPL/">RiptOPL Docs</a> &middot;
+  <a href="https://nathanneurotic.github.io/PS2-Servers/">PS2 Servers Docs</a> &middot;
+  <a href="https://nathanneurotic.github.io/POPSLoader/">POPStarter Docs</a>.</p>
+</footer>
+<script src="assets/app.js"></script>
+</body></html>

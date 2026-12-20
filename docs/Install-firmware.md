@@ -2,7 +2,9 @@
 
 This is for the **second ESP32 board**, the one plugged into your PC. The BlueRetro in your PS2 does not need any changes.
 
-Installing replaces everything on the board. If it is a BlueRetro or anything else you want back later, [back it up first](#back-up-the-board-first).
+> **This replaces everything on the board**
+>
+> If it is a BlueRetro or anything else you want back later, [back it up first](#back-up-the-board-first).
 
 ## From your browser
 
