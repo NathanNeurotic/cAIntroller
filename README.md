@@ -79,7 +79,7 @@ If the PC stops talking to the board, it lets go of every button after half a se
 
 ## What has been tested
 
-Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`): up, down, L1, R1, cross, circle and screenshots.
+Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`): the whole D-pad, L1, R1, cross, circle and screenshots.
 
 Written but not yet confirmed on a console: the other buttons, the sticks, and sharing control with a DualSense or Xbox controller. Newer BlueRetro versions should work, going by their source, but have not been tried. Reports are welcome.
 
