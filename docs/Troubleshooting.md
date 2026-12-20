@@ -54,7 +54,7 @@ Device Manager lists ports under "Ports (COM & LPT)". Unplug the board to see wh
 
 ## Pictures fail
 
-`shot` captures the OBS window. OBS must be open and not minimized. Other windows may cover it.
+`shot` captures the OBS window. OBS must be open and not minimized. If it is hidden near the clock, click its icon there to show the window. Other windows may cover it.
 
 ## A direction is stuck, or buttons are wrong
 

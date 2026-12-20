@@ -316,8 +316,10 @@ static class Program
     static int Shot(string file)
     {
         SetProcessDPIAware();
-        var p = Process.GetProcessesByName("obs64").FirstOrDefault(x => x.MainWindowHandle != IntPtr.Zero);
-        if (p == null) throw new Exception("OBS is not open");
+        var all = Process.GetProcessesByName("obs64");
+        if (all.Length == 0) throw new Exception("OBS is not open");
+        var p = all.FirstOrDefault(x => x.MainWindowHandle != IntPtr.Zero);
+        if (p == null) throw new Exception("OBS is running but hidden; click its icon near the clock to show its window");
         if (IsIconic(p.MainWindowHandle)) throw new Exception("OBS is minimized; restore it");
         RECT r; GetWindowRect(p.MainWindowHandle, out r);
         using (var bmp = new Bitmap(r.R - r.L, r.B - r.T))
