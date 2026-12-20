@@ -15,9 +15,19 @@ Use Chrome or Edge on a PC.
 1. Plug the board in, and close `start.cmd` if it is running.
 2. Press **Install**, then pick the board's port. It is usually called CH340, CP210x or USB Serial.
 3. If it cannot connect, hold the board's **BOOT** button, try again, and let go once the install starts.
-4. When it asks about erasing the board, say yes the first time. For an update, say no so it stays paired.
+4. When it asks about erasing the board, say yes.
 
 If no port is listed, try another USB cable, since some only carry power. You may also need your board's CH340 or CP210x driver.
+
+## Update later, without the button
+
+Once the board has firmware version 2 or newer, you can update it over USB. Close `start.cmd`, then run this in the new download's folder:
+
+```powershell
+.\caintroller.exe update
+```
+
+Add the port, such as `COM5`, if you have several. It takes about a minute. If it is interrupted, the board keeps its old firmware. Afterwards, [restart the BlueRetro](Troubleshooting.md#it-stays-on-waiting) if it does not reconnect.
 
 ## With Python
 

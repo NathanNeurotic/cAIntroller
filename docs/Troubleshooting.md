@@ -7,14 +7,22 @@ Start with `caintroller.exe status`.
 | `'caintroller serve' is not running` | Open `start.cmd` and leave it open |
 | `NO BOARD` | Check the USB cable, and close anything else using the port. The `start.cmd` window says more |
 | `WAITING` | The board is ready, but the PS2's BlueRetro has not found it. See below |
-| `PAIRING` for over a minute | Unplug the BlueRetro from the PS2, wait 5 seconds, and plug it back in |
+| `PAIRING` for over a minute | Restart the BlueRetro. See below |
 | `CONNECTED` | The controller side is working |
 
 ## It stays on WAITING
 
 1. Make sure the PS2 is on.
 2. Turn off other controllers paired to the BlueRetro.
-3. Unplug the BlueRetro from the PS2, wait 5 seconds, and plug it back in.
+3. Restart the BlueRetro: turn the PS2 fully off, wait 10 seconds, and turn it on. If the BlueRetro's light stays on while the PS2 is off, unplug it too.
+
+After turning on the PS2, it should connect by itself. You do not need to touch the PC or the board.
+
+## It stops connecting after the board restarts
+
+If the board restarts while the PS2 is on, for example after a firmware update or when its USB cable is unplugged, BlueRetro v1.7.3 may not reconnect. Restart the BlueRetro as above.
+
+The likely cause is a freeze in BlueRetro's Bluetooth code that was [fixed in v1.9](https://github.com/darthcloud/BlueRetro/commit/37fd4bfb597e7709b3cff5a574f95cf0bbbbebb6). We have not tested newer BlueRetro versions with cAIntroller yet.
 
 ## Several serial ports
 

@@ -47,6 +47,8 @@ An agent can press anything you can, including "format" and "delete". Keep an ey
 
 ## Credits
 
+The idea and concept came from **Wigget**, who shared it with Ripto.
+
 [BlueRetro](https://github.com/darthcloud/BlueRetro) by Jacques Gagnon does the hard part on the console side. The board firmware uses [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino), and the website installs it with [ESP Web Tools](https://github.com/esphome/esp-web-tools). This project is not affiliated with any of them, or with Sony.
 
 [MIT license](LICENSE)

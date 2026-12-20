@@ -33,6 +33,10 @@ python bridge/install.py COM5 600
 
 The D-pad must stay first in the HID report. BlueRetro v1.7.3 guesses the controller type from the order of its inputs. With the sticks first it takes the board for a PS4 pad, and then "nothing pressed" reads as Up.
 
+The board uses a new Bluetooth address each time it waits for a connection, and does not save pairing keys. BlueRetro ignores addresses it has already seen until it restarts, and it only has room for 16 saved Bluetooth LE controllers.
+
+BlueRetro v1.7.3 does nothing more after a failed pairing, so the board disconnects and tries again.
+
 ## Serial protocol
 
 115200 baud, one line at a time. Leave DTR and RTS off, because they can reset the board.
@@ -41,6 +45,8 @@ The D-pad must stay first in the HID report. BlueRetro v1.7.3 guesses the contro
 |---|---|---|
 | `R` + 14 hex digits | to board | Left X, left Y, right X, right Y, D-pad, buttons low, buttons high |
 | `?` | to board | Ask for the status |
+| `V` | to board | Ask for the firmware version. It answers `V` and the version |
+| `U` + size + MD5 | to board | Start a firmware update. It answers `U READY`, then `K` after each 1 KB block, then `U DONE` or `U FAILED` |
 | `S WAITING`, `S PAIRING`, `S CONNECTED` | from board | Status |
 | `I ...` | from board | Information for people |
 

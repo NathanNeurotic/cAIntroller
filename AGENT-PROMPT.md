@@ -25,5 +25,5 @@ Rules:
 
 Problems:
 - `NO BOARD`: the ESP32 is unplugged or on another COM port.
-- `WAITING` or `PAIRING` for over a minute: ask me to unplug and replug the BlueRetro in the PS2.
+- `WAITING` or `PAIRING` for over a minute: ask me to turn the PS2 fully off for 10 seconds and on again. It then connects by itself.
 - Shot fails: OBS must be open and not minimized.

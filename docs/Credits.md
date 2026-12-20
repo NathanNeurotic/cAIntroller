@@ -2,6 +2,8 @@
 
 cAIntroller is by [NathanNeurotic (Ripto)](https://github.com/NathanNeurotic), under the [MIT license](https://github.com/NathanNeurotic/cAIntroller/blob/main/LICENSE).
 
+The idea and concept came from **Wigget**, who shared it with Ripto.
+
 It relies on:
 
 - [BlueRetro](https://github.com/darthcloud/BlueRetro) by Jacques Gagnon, which does the hard part on the console side

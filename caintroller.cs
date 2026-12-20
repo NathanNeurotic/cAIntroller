@@ -36,6 +36,7 @@ static class Program
             if (args.Length == 0) { Usage(); return 2; }
             if (args[0] == "serve") return Serve(args.Length > 1 ? args[1] : null);
             if (args[0] == "version") { Console.WriteLine("cAIntroller " + Version()); return 0; }
+            if (args[0] == "update") return UpdateBoard(args.Skip(1).ToArray());
             if (args[0] == "shot") return Shot(args.Length > 1 ? args[1] : "ps2.png");
             return Send(string.Join(" ", args));
         }
@@ -57,6 +58,7 @@ static class Program
         Console.WriteLine("caintroller release                       let go of everything");
         Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
         Console.WriteLine("caintroller stop                          end serve");
+        Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close serve first)");
         Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
@@ -91,6 +93,64 @@ static class Program
         }
     }
 
+    static string OnlyPort(string command)
+    {
+        var all = SerialPort.GetPortNames().Distinct().ToArray();
+        if (all.Length == 1) return all[0];
+        throw new Exception(all.Length == 0 ? "board is not plugged in"
+            : "several serial ports, run 'caintroller " + command + " COMx' with one of: " + string.Join(" ", all));
+    }
+
+    // Reads lines until one starts with one of the given words.
+    static string WaitLine(SerialPort p, int ms, params string[] starts)
+    {
+        var t = Stopwatch.StartNew();
+        while (t.ElapsedMilliseconds < ms)
+        {
+            string l;
+            try { l = p.ReadLine().Trim(); } catch (TimeoutException) { continue; }
+            if (starts.Any(x => l.StartsWith(x))) return l;
+        }
+        return null;
+    }
+
+    static int UpdateBoard(string[] a)
+    {
+        string name = a.FirstOrDefault(x => x.StartsWith("COM", StringComparison.OrdinalIgnoreCase) && !x.EndsWith(".bin")) ?? OnlyPort("update");
+        string file = a.FirstOrDefault(x => x.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+            ?? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "firmware", "firmware.bin");
+        var data = File.ReadAllBytes(file);
+        if (data.Length < 100000 || data[0] != 0xE9) throw new Exception("not a firmware file: " + file);
+        string md5;
+        using (var h = System.Security.Cryptography.MD5.Create()) md5 = BitConverter.ToString(h.ComputeHash(data)).Replace("-", "").ToLowerInvariant();
+        using (var p = new SerialPort(name, 115200) { DtrEnable = false, RtsEnable = false, NewLine = "\n", ReadTimeout = 500, WriteTimeout = 5000 })
+        {
+            try { p.Open(); }
+            catch (UnauthorizedAccessException) { throw new Exception(name + " is in use. Close start.cmd first"); }
+            string v = null;
+            for (int i = 0; i < 4 && v == null; i++) { p.Write("\nV\n"); v = WaitLine(p, 1000, "V "); }
+            if (v == null) throw new Exception("this board cannot update over USB yet. Install the firmware once with the BOOT button");
+            Console.WriteLine("board firmware " + v.Substring(2) + ", sending " + file);
+            p.Write("U " + data.Length + " " + md5 + "\n");
+            string l = WaitLine(p, 15000, "U ");
+            if (l != "U READY") throw new Exception("board refused: " + (l ?? "no answer"));
+            for (int at = 0; at < data.Length; at += 1024)
+            {
+                p.Write(data, at, Math.Min(1024, data.Length - at));
+                l = WaitLine(p, 8000, "K", "U ");
+                if (l != "K") throw new Exception("update stopped: " + (l ?? "no answer") + ". The old firmware is still there");
+                if (at / 1024 % 50 == 0) Console.WriteLine(at * 100L / data.Length + "%");
+            }
+            l = WaitLine(p, 15000, "U ");
+            if (l != "U DONE") throw new Exception("update failed: " + (l ?? "no answer") + ". The old firmware is still there");
+            v = null;
+            for (int i = 0; i < 8 && v == null; i++) { Thread.Sleep(500); p.Write("\nV\n"); v = WaitLine(p, 1000, "V "); }
+            if (v == null) throw new Exception("the board did not answer after restarting");
+            Console.WriteLine("OK board firmware " + v.Substring(2));
+        }
+        return 0;
+    }
+
     // Keeps the board's USB port open and follows its status lines.
     static void BoardLoop(string name)
     {
@@ -100,14 +160,7 @@ static class Program
             SerialPort p = null;
             try
             {
-                string n = name;
-                if (n == null)
-                {
-                    var all = SerialPort.GetPortNames().Distinct().ToArray();
-                    if (all.Length != 1) throw new Exception(all.Length == 0 ? "board is not plugged in"
-                        : "several serial ports, run 'caintroller serve COMx' with one of: " + string.Join(" ", all));
-                    n = all[0];
-                }
+                string n = name ?? OnlyPort("serve");
                 // DTR and RTS are wired to the board's reset and BOOT pins, so leave them off.
                 p = new SerialPort(n, 115200) { DtrEnable = false, RtsEnable = false, NewLine = "\n", ReadTimeout = 3000, WriteTimeout = 500 };
                 p.Open();

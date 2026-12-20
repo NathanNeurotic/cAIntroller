@@ -3,6 +3,9 @@
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
+#include <Update.h>
+
+static const char kVersion[] = "3";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -36,27 +39,32 @@ static volatile bool connected = false, subscribed = false;
 static volatile uint32_t subscribedAt = 0;
 static uint32_t lastLine = 0;
 static int neutralLeft = 0;
+static volatile bool dropLink = false;
+static volatile uint32_t advertised = 0;
 
 struct ServerCb : NimBLEServerCallbacks {
     void onConnect(NimBLEServer *, NimBLEConnInfo &i) override {
         linkHandle = i.getConnHandle();
         linkAt = millis();
+        dropLink = false;
         connected = true;
         Serial.printf("I link up %s\n", i.getAddress().toString().c_str());
     }
     void onDisconnect(NimBLEServer *, NimBLEConnInfo &, int reason) override {
         connected = subscribed = false;
         Serial.printf("I link down %d\n", reason);
-        NimBLEDevice::startAdvertising();
+        advertised = 0;  // loop() starts again with a new address
     }
     void onAuthenticationComplete(NimBLEConnInfo &i) override {
         Serial.printf("I paired encrypted=%d bonded=%d\n", i.isEncrypted(), i.isBonded());
+        // BlueRetro stays connected after a failed pairing and does nothing more, so start over.
+        if (!i.isEncrypted()) dropLink = true;
     }
 } serverCb;
 
 struct InputCb : NimBLECharacteristicCallbacks {
     void onSubscribe(NimBLECharacteristic *, NimBLEConnInfo &, uint16_t v) override {
-        subscribedAt = millis();
+        subscribedAt = linkAt = millis();
         neutralLeft = 5;
         subscribed = v != 0;
         Serial.printf("I subscribed %u\n", v);
@@ -68,7 +76,55 @@ static int hexDigit(char c) {
     c |= 0x20;
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
+// Firmware update over USB: "U <size> <md5>", then 1 KB blocks, each answered with "K".
+static void update(const char *s) {
+    unsigned size = 0;
+    char md5[33] = "";
+    static uint8_t block[1024];
+    if (sscanf(s, "U %u %32s", &size, md5) != 2 || !Update.begin(size) || !Update.setMD5(md5)) {
+        Serial.println("U FAILED start");
+        return;
+    }
+    NimBLEDevice::getAdvertising()->stop();
+    if (connected) NimBLEDevice::getServer()->disconnect(linkHandle);
+    delay(300);
+    Serial.setTimeout(5000);
+    Serial.println("U READY");
+    for (unsigned done = 0; done < size;) {
+        size_t n = min(size - done, (unsigned)sizeof block);
+        if (Serial.readBytes(block, n) != n || Update.write(block, n) != n) break;
+        done += n;
+        Serial.println("K");
+    }
+    if (Update.end()) Serial.println("U DONE");
+    else Serial.printf("U FAILED %s\n", Update.errorString());
+    Serial.flush();
+    ESP.restart();
+}
+
+// BlueRetro remembers every address it has seen and ignores it until it restarts,
+// so each attempt to connect needs a new one.
+static void advertise() {
+    NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+    adv->stop();
+    if (connected) return;
+    uint8_t a[6];
+    esp_fill_random(a, sizeof a);
+    a[5] |= 0xC0;  // static random address
+    bool ok = NimBLEDevice::setOwnAddr(a) && NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM) && adv->start();
+    advertised = millis() | 1;
+    Serial.printf("I waiting as %02x:%02x:%02x:%02x:%02x:%02x%s\n", a[5], a[4], a[3], a[2], a[1], a[0], ok ? "" : " FAILED");
+}
+
 static void handleLine(const char *s, int n) {
+    if (n == 1 && s[0] == 'V') {
+        Serial.printf("V %s\n", kVersion);
+        return;
+    }
+    if (s[0] == 'U') {
+        update(s);
+        return;
+    }
     if (n == 1 && s[0] == '?') {
         Serial.printf("S %s\n", subscribed ? "CONNECTED" : connected ? "PAIRING" : "WAITING");
         return;
@@ -85,11 +141,17 @@ static void handleLine(const char *s, int n) {
 }
 
 void setup() {
+    Serial.setRxBufferSize(4096);
     Serial.begin(115200);
     memcpy(want, kNeutral, 7);
     memcpy(sent, kNeutral, 7);
     NimBLEDevice::init("cAIntroller");
-    NimBLEDevice::setSecurityAuth(true, false, false);  // BlueRetro pairs without MITM or SC
+    // Pair without saving keys. They would be useless with a new address each time,
+    // and would push other controllers out of BlueRetro's list.
+    NimBLEDevice::setSecurityAuth(false, false, false);
+    NimBLEDevice::setSecurityInitKey(0);
+    NimBLEDevice::setSecurityRespKey(0);
+    NimBLEDevice::deleteAllBonds();
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     NimBLEServer *server = NimBLEDevice::createServer();
     server->setCallbacks(&serverCb);
@@ -105,17 +167,19 @@ void setup() {
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
     adv->setAppearance(0x03C4);  // gamepad
     adv->addServiceUUID(hid->getHidService()->getUUID());
-    adv->start();
-    Serial.printf("I ready %s\n", NimBLEDevice::getAddress().toString().c_str());
+    // An idle BlueRetro listens for about 11 ms every 640 ms, so advertise often.
+    adv->setMinInterval(0x20);  // 20 ms
+    adv->setMaxInterval(0x30);  // 30 ms
+    Serial.printf("I ready, firmware %s\n", kVersion);
 }
 
 void loop() {
-    static char line[24];
+    static char line[64];
     static int n = 0;
     while (Serial.available()) {
         char c = Serial.read();
-        if (c == '\n' || c == '\r') { if (n) handleLine(line, n); n = 0; }
-        else if (n < (int)sizeof line) line[n++] = c;
+        if (c == '\n' || c == '\r') { line[n] = 0; if (n) handleLine(line, n); n = 0; }
+        else if (n < (int)sizeof line - 1) line[n++] = c;
         else n = 0;
     }
     // Let go of everything if the PC stops talking.
@@ -133,11 +197,13 @@ void loop() {
         if (send(input, want)) memcpy(sent, want, 7);
         delay(8);
     }
-    // Start over if pairing stalls.
-    if (connected && !subscribed && millis() - linkAt > 15000) {
+    // Start over if pairing fails or stalls.
+    if (connected && !subscribed && (dropLink || millis() - linkAt > 10000)) {
+        dropLink = false;
         linkAt = millis();
-        Serial.println("I pairing stalled, reconnecting");
+        Serial.println("I pairing did not finish, trying again");
         NimBLEDevice::getServer()->disconnect(linkHandle);
     }
+    if (!connected && (!advertised || millis() - advertised > 20000)) advertise();
     delay(1);
 }
