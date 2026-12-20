@@ -8,7 +8,7 @@ agent or script <- caintroller shot <- OBS <- capture card <--------------------
 
 - **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB.
 - **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad.
-- **BlueRetro** pairs with it like any other controller, so it needs no changes.
+- **BlueRetro** pairs with it like any other controller, so it needs no changes. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
 - **OBS** shows the capture card, and `shot` saves a picture of its window.
 
 The PC repeats the controller state about 10 times a second. If the board hears nothing for half a second, it lets go of every button.

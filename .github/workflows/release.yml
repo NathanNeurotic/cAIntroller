@@ -115,7 +115,7 @@ jobs:
           if-no-files-found: error
 
   docs:
-    needs: firmware
+    needs: [firmware, blueretro]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,6 +136,18 @@ jobs:
             builds: [{chipFamily: "ESP32", parts: [
               {path: "bootloader.bin", offset: 4096}, {path: "partitions.bin", offset: 32768},
               {path: "boot_app0.bin", offset: 57344}, {path: "firmware.bin", offset: 65536}]}]}' > out/site/firmware/manifest.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blueretro
+          path: blueretro-out
+      - name: Describe BlueRetro for the browser installer
+        run: |
+          mkdir -p out/site/blueretro
+          cp blueretro-out/hw1/*.bin blueretro-out/LICENSE out/site/blueretro/
+          jq -n '{name: "BlueRetro v25.04 with the cAIntroller fix", version: "v25.04-cAIntroller", new_install_prompt_erase: true, new_install_improv_wait_time: 0,
+            builds: [{chipFamily: "ESP32", parts: [
+              {path: "bootloader.bin", offset: 4096}, {path: "partition-table.bin", offset: 32768},
+              {path: "ota_data_initial.bin", offset: 53248}, {path: "BlueRetro_hw1_playstation.bin", offset: 65536}]}]}' > out/site/blueretro/manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs

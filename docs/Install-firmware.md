@@ -1,6 +1,6 @@
 # Installing the board firmware
 
-This is for the **second ESP32 board**, the one plugged into your PC. The BlueRetro in your PS2 does not need any changes.
+This is for the **second ESP32 board**, the one plugged into your PC. The BlueRetro in your PS2 normally needs no changes. If the board has trouble reconnecting, see the [fixed BlueRetro](Fixed-BlueRetro.md).
 
 > **This replaces everything on the board**
 >

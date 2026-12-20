@@ -5,7 +5,7 @@ import markdown
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GROUPS = [
-    ('Start', [('Getting-started', 'start'), ('Downloads', 'releases'), ('Install-firmware', 'cpu')]),
+    ('Start', [('Getting-started', 'start'), ('Downloads', 'releases'), ('Install-firmware', 'cpu'), ('Fixed-BlueRetro', 'install')]),
     ('Using it', [('Using-with-agents', 'controls'), ('Commands', 'terminal'), ('Troubleshooting', 'troubleshoot')]),
     ('Reference', [('How-it-works', 'book'), ('What-works', 'shield'), ('Credits', 'credits')]),
 ]
@@ -36,6 +36,7 @@ INSTALLER = '''<esp-web-install-button manifest="firmware/manifest.json">
 <span slot="not-allowed">Open this page over HTTPS to install.</span>
 </esp-web-install-button>
 <script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>'''
+BLUERETRO = INSTALLER.replace('firmware/manifest', 'blueretro/manifest').replace('Install</button>', 'Install BlueRetro</button>')
 template = (ROOT / 'site' / 'page.html').read_text('utf-8')
 index = []
 def plain(h): return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', h)).split())
@@ -59,7 +60,7 @@ def page(name, heading, body):
 page('index', 'cAIntroller Documentation', (ROOT / 'site' / 'home.html').read_text('utf-8'))
 for p in PAGES:
     t = LINK.sub(lambda m: '](%s.html%s)' % (m[1].lower() if m[1] != 'Home' else 'index', m[2] or ''), text[p])
-    body = render(t).replace('<!-- installer -->', INSTALLER)
+    body = render(t).replace('<!-- installer -->', INSTALLER).replace('<!-- blueretro installer -->', BLUERETRO)
     body = re.sub(r'<h1[^>]*>(.*?)</h1>\s*<p>', r'<h1>\1</h1>\n<p class="lead">', body, count=1)
     # A quote that opens with a bold line is a callout.
     body = re.sub(r'<blockquote>\s*<p><strong>(.*?)</strong></p>(.*?)</blockquote>', r'<div class="callout amber"><div class="h">\1</div>\2</div>', body, flags=re.S)
@@ -72,6 +73,7 @@ shutil.copy(ROOT / 'docs' / 'screen.png', site / 'assets')
 for p, t in text.items():
     t = LINK.sub(lambda m: '](%s%s)' % (m[1], m[2] or ''), t).replace('](screen.png)', '](%sscreen.png)' % RAW)
     t = t.replace('<!-- installer -->', '**[Open the installer](%sinstall-firmware.html)**' % URL)
+    t = t.replace('<!-- blueretro installer -->', '**[Open the installer](%sfixed-blueretro.html)**' % URL)
     write(wiki / (p + '.md'), re.sub(r'^# .+\n+', '', t))
 side = '**[cAIntroller](Home)**\n'
 for group, items in GROUPS: side += '\n**%s**\n\n' % group + ''.join('- [%s](%s)\n' % (title[p], p) for p, _ in items)

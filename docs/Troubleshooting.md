@@ -22,17 +22,25 @@ After turning on the PS2, it should connect by itself. You do not need to touch 
 
 If the board restarts while the PS2 is on, for example after a firmware update or when its USB cable is unplugged, BlueRetro may not reconnect. Restart the BlueRetro as above.
 
-We traced this to another Bluetooth device nearby that was in pairing mode. BlueRetro tries to connect to it, can mix it up with the board, and then stops looking. We saw this with BlueRetro v1.7.3 and v25.04. Either turn off pairing mode on keyboards, remotes, controllers and TVs nearby, or stop BlueRetro from looking for new devices:
+This is a bug in BlueRetro. It can mix up the board with another Bluetooth device nearby that is in pairing mode. Any of these solves it:
 
-1. [Update the board](Install-firmware.md) to the latest firmware.
+- **Install our [fixed BlueRetro](Fixed-BlueRetro.md).** This is the lasting fix.
+- **Turn off pairing mode** on keyboards, remotes, controllers and TVs nearby.
+- **Set BlueRetro to Manual pairing,** as below.
+
+### Manual pairing
+
+BlueRetro then only connects to controllers it has saved.
+
+1. [Update the board](Install-firmware.md#update-later-without-the-button) to the latest firmware.
 2. Connect it once, so BlueRetro saves it.
 3. In [BlueRetro's web config](https://blueretro.io), set the inquiry mode to **Manual**.
 
-After that, BlueRetro only connects to controllers it has saved. To pair a new one on a plug-in (HW1) BlueRetro, turn the PS2 on, hold the BlueRetro's BOOT button for 2 seconds, then let go.
+To pair a new controller on a plug-in (HW1) BlueRetro, turn the PS2 on, hold the BlueRetro's BOOT button for 2 seconds, then let go.
 
 **Do not hold it for more than 3 seconds.** In v25.04 that erases the BlueRetro's settings and saved controllers. Boards installed inside a console (HW2) use different times, and [may keep looking even when set to Manual](https://github.com/darthcloud/BlueRetro/issues/1213).
 
-With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts we tried, in 3 to 9 seconds. We changed the setting over USB, not with the web config.
+With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts we tried. We changed the setting over USB, not with the web config.
 
 ## Several serial ports
 

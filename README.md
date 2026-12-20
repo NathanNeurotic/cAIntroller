@@ -39,6 +39,7 @@ An agent can press anything you can, including "format" and "delete". Keep an ey
 - [Downloads](docs/Downloads.md)
 - [Getting started](docs/Getting-started.md)
 - [Installing the board firmware](docs/Install-firmware.md)
+- [Fixed BlueRetro for the PS2](docs/Fixed-BlueRetro.md)
 - [Using it with an agent](docs/Using-with-agents.md)
 - [Commands](docs/Commands.md)
 - [Troubleshooting](docs/Troubleshooting.md)

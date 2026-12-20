@@ -1,19 +1,26 @@
 # What has been tested
 
-Tested on one real PS2 with BlueRetro v1.7.3 (`psx_external`). BlueRetro v25.04 (`hw1_playstation`) also connects:
+Tested on one real PS2 with a plug-in BlueRetro, running v1.7.3 (`psx_external`):
 
 - Agent commands: the whole D-pad, L1, R1, cross, circle and screenshots
 - Sharing control with a DualSense connected by USB, including its buttons and analog sticks
 - Updating the board over USB without the BOOT button
 - Reconnecting by itself after the PS2 is turned off and on
 
+With our [fixed BlueRetro](Fixed-BlueRetro.md), based on v25.04:
+
+- Reconnecting after the board restarts while the PS2 is on, 12 times out of 12
+
 Known problem:
 
-- BlueRetro may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on and another Bluetooth device nearby is in pairing mode. Setting BlueRetro to Manual pairing fixed this for us
+- BlueRetro may [not reconnect after the board restarts](Troubleshooting.md#it-stops-connecting-after-the-board-restarts) while the PS2 is on and another Bluetooth device nearby is in pairing mode. The fixed BlueRetro solves this
 
 Not yet confirmed on a console:
 
-- Installing the firmware from the browser
+- Installing the board firmware or the fixed BlueRetro from the browser
+- Installing the fixed BlueRetro with `install.py`. We used the same files and steps with our own tool
+- The fixed BlueRetro on a board installed inside a console (HW2)
+- Playing games with the fixed BlueRetro
 - The `stick` command
 - A DualSense over Bluetooth
 - Xbox controllers
