@@ -191,14 +191,23 @@ jobs:
             fi
           } > notes.md
           title="cAIntroller rolling, $VERSION"
-          # Editing a release keeps its first date, so publish a new one. It stays a draft until
-          # its files are uploaded, so the download is only missing for a moment.
-          gh release delete rolling-next --yes 2>/dev/null || true
-          gh release create rolling-next package/* --draft --title "$title" --notes-file notes.md
           git tag -f rolling
           git push -f origin refs/tags/rolling
-          if gh release view rolling >/dev/null 2>&1; then gh release delete rolling --yes; fi
-          gh release edit rolling-next --tag rolling --draft=false --latest
+          if gh release view rolling >/dev/null 2>&1; then
+            gh release upload rolling package/* --clobber
+            gh release edit rolling --title "$title" --notes-file notes.md
+          else
+            gh release create rolling package/* --verify-tag --draft --title "$title" --notes-file notes.md
+          fi
+          # GitHub only sets a release's date when a draft is published, so switch to draft and
+          # straight back. The release is hidden in between, so always publish again.
+          gh release edit rolling --draft=true || true
+          for i in 1 2 3 4 5 6; do
+            if gh release edit rolling --draft=false --latest && [ "$(gh release view rolling --json isDraft --jq .isDraft)" = false ]; then exit 0; fi
+            sleep 10
+          done
+          echo "The release is still a draft, so nobody can see it. Publish it by hand." >&2
+          exit 1
 
   website:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
