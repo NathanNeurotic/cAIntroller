@@ -156,7 +156,7 @@ static class Program
     static void BoardLoop(string name)
     {
         string last = "";
-        byte lastRumbleLow = 255, lastRumbleHigh = 255;
+        int lastRumbleLow = -1, lastRumbleHigh = -1;
         while (true)
         {
             SerialPort p = null;
@@ -525,7 +525,9 @@ static class LocalPads
         // 0x01 input mode to the enhanced 0x31 mode required for full output support.
         p.BluetoothEnhanced = p.Usb || calibrationRead || firmwareRead;
         bool edge = id.Contains("pid_0df2") || id.Contains("pid&0df2");
-        p.VibrationV2 = edge || p.UpdateVersion >= 0x0215;
+        // If Bluetooth firmware info is unavailable, follow SDL's conservative assumption
+        // that the controller is on updated firmware and use the V2 compatible mode.
+        p.VibrationV2 = edge || (p.UpdateVersion == 0 && !p.Usb) || p.UpdateVersion >= 0x0215;
 
         p.OutputReportLength = GetOutputReportByteLength(readHandle);
         if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 63 : 547;
@@ -557,14 +559,25 @@ static class LocalPads
             && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
         if (pads.Length == 0) return "ERROR no writable DualSense output handle is available";
 
-        SetRumble(0, 255); Thread.Sleep(250);
-        SetRumble(255, 0); Thread.Sleep(250);
-        SetRumble(255, 255); Thread.Sleep(250);
-        SetRumble(0, 0);
-        return "OK sent direct DualSense motor test";
+        bool ok = true;
+        try
+        {
+            if (!SetRumble(0, 255)) ok = false;
+            Thread.Sleep(250);
+            if (!SetRumble(255, 0)) ok = false;
+            Thread.Sleep(250);
+            if (!SetRumble(255, 255)) ok = false;
+            Thread.Sleep(250);
+        }
+        finally
+        {
+            if (!SetRumble(0, 0)) ok = false;
+        }
+        return ok ? "OK Windows accepted the HID writes; check for three motor pulses"
+            : "ERROR one or more HID writes failed; see the cAIntroller log";
     }
 
-    public static void SetRumble(byte lowFrequency, byte highFrequency)
+    public static bool SetRumble(byte lowFrequency, byte highFrequency)
     {
         Pad[] pads;
         lock (sony) pads = sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
@@ -573,9 +586,10 @@ static class LocalPads
         if (pads.Length == 0)
         {
             if (log != null) log("PS2 rumble arrived, but no writable DualSense output handle is available");
-            return;
+            return false;
         }
 
+        bool allOk = true;
         foreach (var p in pads)
         {
             lock (p.OutputLock)
@@ -647,14 +661,19 @@ static class LocalPads
                         p.RumbleLogged = true;
                     }
                 }
-                else if (!p.RumbleErrorLogged)
+                else
                 {
-                    if (log != null) log(p.Name + " rumble output failed: WriteFile error " + writeError
-                        + (controlError != 0 ? ", HidD_SetOutputReport error " + controlError : ""));
-                    p.RumbleErrorLogged = true;
+                    allOk = false;
+                    if (!p.RumbleErrorLogged)
+                    {
+                        if (log != null) log(p.Name + " rumble output failed: WriteFile error " + writeError
+                            + (controlError != 0 ? ", HidD_SetOutputReport error " + controlError : ""));
+                        p.RumbleErrorLogged = true;
+                    }
                 }
             }
         }
+        return allOk;
     }
 
     static void FindSony()
