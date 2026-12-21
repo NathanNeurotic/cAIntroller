@@ -171,39 +171,32 @@ static class Program
                 Log("board open on " + n); last = "";
                 while (true)
                 {
-                    string l;
-                    lock (sendLock) p.Write("?\n");
-                    // Drain asynchronous rumble events before the status reply. Rumble can change
-                    // faster than the 200 ms status poll, so reading only one line would queue it.
-                    while (true)
+                    // Never pause here. Short rumble pulses that wait in the queue are played back
+                    // all at once, and the motors do not move. Pump asks for the status.
+                    string l = p.ReadLine().Trim();
+                    if (l.StartsWith("S "))
                     {
-                        l = p.ReadLine().Trim();
-                        if (l.StartsWith("S "))
-                        {
-                            if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2));
-                            link = l.Substring(2);
-                            break;
-                        }
-                        if (l.StartsWith("A ")) { rumbleSetting = l.Substring(2); Log("board: " + l); }
-                        else if (l.Length == 5 && l[0] == 'F')
-                        {
-                            try
-                            {
-                                byte low = Convert.ToByte(l.Substring(1, 2), 16);
-                                byte high = Convert.ToByte(l.Substring(3, 2), 16);
-                                if (low != lastRumbleLow || high != lastRumbleHigh)
-                                {
-                                    Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
-                                    lastRumbleLow = low;
-                                    lastRumbleHigh = high;
-                                }
-                                LocalPads.SetRumble(low, high);
-                            }
-                            catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
-                        }
-                        else if (l.Length > 0) Log("board: " + l);
+                        if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2));
+                        link = l.Substring(2);
                     }
-                    Thread.Sleep(200);
+                    else if (l.StartsWith("A ")) { rumbleSetting = l.Substring(2); Log("board: " + l); }
+                    else if (l.Length == 5 && l[0] == 'F')
+                    {
+                        try
+                        {
+                            byte low = Convert.ToByte(l.Substring(1, 2), 16);
+                            byte high = Convert.ToByte(l.Substring(3, 2), 16);
+                            if (low != lastRumbleLow || high != lastRumbleHigh)
+                            {
+                                Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
+                                lastRumbleLow = low;
+                                lastRumbleHigh = high;
+                            }
+                            LocalPads.SetRumble(low, high);
+                        }
+                        catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
+                    }
+                    else if (l.Length > 0) Log("board: " + l);
                 }
             }
             catch (Exception e)
@@ -261,12 +254,24 @@ static class Program
             return link == "CONNECTED";
         }
     }
+    static readonly Stopwatch sinceAsk = Stopwatch.StartNew();
+    // Asks for the board's status. BoardLoop reads the answer.
+    static void AskStatus()
+    {
+        lock (sendLock)
+        {
+            if (port == null) return;
+            sinceAsk.Restart();
+            try { port.Write("?\n"); } catch (Exception) { }  // BoardLoop notices a lost board
+        }
+    }
     // Sends every change at once, and repeats the state so the board knows the PC is alive.
     static void Pump()
     {
         while (true)
         {
             Thread.Sleep(8);
+            if (sinceAsk.ElapsedMilliseconds > 200) AskStatus();
             if (port != null && (sinceSend.ElapsedMilliseconds > 100 || !Merged().SequenceEqual(lastSent))) Notify();
         }
     }
