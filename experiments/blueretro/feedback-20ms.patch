@@ -1,0 +1,39 @@
+--- a/main/bluetooth/host.c
++++ b/main/bluetooth/host.c
+@@ -35,7 +35,8 @@
+ 
+ #define BT_TX 0
+ #define BT_RX 1
+-#define BT_FB_TASK_DELAY_CNT 30
++#define BT_FB_TASK_PERIOD_MS 20
++#define BT_FB_TASK_DELAY_CNT 150
+ 
+ enum {
+     /* BT CTRL flags */
+@@ -216,7 +217,7 @@
+     static bool rumble_on = false;
+     uint32_t *fb_len;
+     struct raw_fb *fb_data = NULL;
+-    uint32_t delay_cnt = BT_FB_TASK_DELAY_CNT; /* 100ms * 30 = 3sec */
++    uint32_t delay_cnt = BT_FB_TASK_DELAY_CNT; /* 20ms * 150 = 3sec */
+ 
+     while(1) {
+         /* Look for rumble/led feedback data */
+@@ -267,7 +268,7 @@
+             queue_bss_return(wired_adapter.input_q_hdl, (uint8_t *)fb_data, fb_len);
+         }
+ 
+-        /* TX Feedback every 100 ms if rumble on, every 3 sec otherwise */
++        /* Check feedback every 20 ms; keep the idle retransmission at 3 sec. */
+         if (delay_cnt-- == 0 || rumble_on) {
+             for (uint32_t i = 0; i < BT_MAX_DEV; i++) {
+                 struct bt_dev *device = &bt_dev[i];
+@@ -280,7 +281,7 @@
+             }
+             delay_cnt = BT_FB_TASK_DELAY_CNT;
+         }
+-        vTaskDelay(100 / portTICK_PERIOD_MS);
++        vTaskDelay(BT_FB_TASK_PERIOD_MS / portTICK_PERIOD_MS);
+     }
+ }
+ 
