@@ -61,6 +61,7 @@ static class Program
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close serve first)");
         Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("caintroller rumble-test                   test the connected DualSense motors");
+        Console.WriteLine("caintroller rumble-on                     turn on rumble in the BlueRetro (once)");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
 
@@ -68,8 +69,11 @@ static class Program
     static volatile string link = "NO BOARD";
     static SerialPort port;
 
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+
     static int Serve(string name)
     {
+        timeBeginPeriod(1);  // without this, Windows rounds every short wait up to about 16 ms
         new Thread(() => BoardLoop(name)) { IsBackground = true }.Start();
         LocalPads.Start(Log);
         new Thread(Pump) { IsBackground = true }.Start();
@@ -170,38 +174,32 @@ static class Program
                 Log("board open on " + n); last = "";
                 while (true)
                 {
-                    string l;
-                    lock (sendLock) p.Write("?\n");
-                    // Drain asynchronous rumble events before the status reply. Rumble can change
-                    // faster than the 200 ms status poll, so reading only one line would queue it.
-                    while (true)
+                    // Never pause here. Short rumble pulses that wait in the queue are played back
+                    // all at once, and the motors do not move. Pump asks for the status.
+                    string l = p.ReadLine().Trim();
+                    if (l.StartsWith("S "))
                     {
-                        l = p.ReadLine().Trim();
-                        if (l.StartsWith("S "))
-                        {
-                            if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2));
-                            link = l.Substring(2);
-                            break;
-                        }
-                        if (l.Length == 5 && l[0] == 'F')
-                        {
-                            try
-                            {
-                                byte low = Convert.ToByte(l.Substring(1, 2), 16);
-                                byte high = Convert.ToByte(l.Substring(3, 2), 16);
-                                if (low != lastRumbleLow || high != lastRumbleHigh)
-                                {
-                                    Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
-                                    lastRumbleLow = low;
-                                    lastRumbleHigh = high;
-                                }
-                                LocalPads.SetRumble(low, high);
-                            }
-                            catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
-                        }
-                        else if (l.Length > 0) Log("board: " + l);
+                        if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2));
+                        link = l.Substring(2);
                     }
-                    Thread.Sleep(200);
+                    else if (l.StartsWith("A ")) { rumbleSetting = l.Substring(2); Log("board: " + l); }
+                    else if (l.Length == 5 && l[0] == 'F')
+                    {
+                        try
+                        {
+                            byte low = Convert.ToByte(l.Substring(1, 2), 16);
+                            byte high = Convert.ToByte(l.Substring(3, 2), 16);
+                            LocalPads.SetRumble(low, high);  // before the log, which can be slow
+                            if (low != lastRumbleLow || high != lastRumbleHigh)
+                            {
+                                Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
+                                lastRumbleLow = low;
+                                lastRumbleHigh = high;
+                            }
+                        }
+                        catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
+                    }
+                    else if (l.Length > 0) Log("board: " + l);
                 }
             }
             catch (Exception e)
@@ -259,13 +257,32 @@ static class Program
             return link == "CONNECTED";
         }
     }
+    static readonly Stopwatch sinceAsk = Stopwatch.StartNew();
+    // Asks for the board's status. BoardLoop reads the answer.
+    static void AskStatus()
+    {
+        lock (sendLock)
+        {
+            if (port == null) return;
+            sinceAsk.Restart();
+            try { port.Write("?\n"); } catch (Exception) { }  // BoardLoop notices a lost board
+        }
+    }
+    static readonly AutoResetEvent input = new AutoResetEvent(false);
+    // The person's controller changed, so Pump should look at it now.
+    public static void InputChanged() { input.Set(); }
     // Sends every change at once, and repeats the state so the board knows the PC is alive.
     static void Pump()
     {
         while (true)
         {
-            Thread.Sleep(8);
-            if (port != null && (sinceSend.ElapsedMilliseconds > 100 || !Merged().SequenceEqual(lastSent))) Notify();
+            input.WaitOne(20);
+            if (sinceAsk.ElapsedMilliseconds > 200) AskStatus();
+            if (port == null || (sinceSend.ElapsedMilliseconds <= 100 && Merged().SequenceEqual(lastSent))) continue;
+            // Some controllers report faster than the serial port can carry, which would build up a delay.
+            int early = 4 - (int)sinceSend.ElapsedMilliseconds;
+            if (early > 0) Thread.Sleep(early);
+            Notify();
         }
     }
     static void Neutral()
@@ -296,6 +313,36 @@ static class Program
         return ok ? "OK" : "ERROR report not delivered";
     }
 
+    // The board's last answer about BlueRetro's rumble setting.
+    static volatile string rumbleSetting;
+    static string RumbleOn()
+    {
+        rumbleSetting = "";
+        for (var t = Stopwatch.StartNew(); t.ElapsedMilliseconds < 6000; Thread.Sleep(20))
+        {
+            string s = rumbleSetting;
+            // The board is not ready for the first seconds of a connection, so ask again.
+            bool early = s == "FAILED not connected" && t.ElapsedMilliseconds < 4000;
+            if (s == "" || early)
+            {
+                if (early) Thread.Sleep(500);
+                rumbleSetting = null;
+                lock (sendLock)
+                {
+                    if (port == null) return "ERROR no board";
+                    port.Write("A\n");
+                }
+                continue;
+            }
+            if (s == "ON") return "OK rumble is now on in the BlueRetro";
+            if (s == "ALREADY") return "OK rumble was already on in the BlueRetro";
+            if (s != null && s != "WAIT") return "ERROR BlueRetro did not accept the setting: " + s;
+        }
+        return rumbleSetting == null
+            ? "ERROR the board needs firmware 7 or newer. Close start.cmd and run 'caintroller update'"
+            : "ERROR this BlueRetro does not answer. Set Accessories to Rumble at blueretro.io instead. The controller may reconnect once";
+    }
+
     static string Handle(string line)
     {
         var a = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -304,6 +351,7 @@ static class Program
         if (a[0] == "stop") { Neutral(); return "OK"; }
         if (a[0] == "rumble-test") return LocalPads.TestRumble();
         if (link != "CONNECTED") return "ERROR BlueRetro is not connected: " + link;
+        if (a[0] == "rumble-on") return RumbleOn();
         if (a[0] == "release") { Neutral(); return "OK"; }
         if (a[0] == "press" && a.Length >= 2) return Press(a[1], Ms(a.Length > 2 ? a[2] : "100"));
         if (a[0] == "seq" && a.Length >= 2)
@@ -423,7 +471,7 @@ static class LocalPads
             for (uint i = 0; i < 4; i++)
             {
                 // Empty slots are slow to query, so check them about once a second.
-                if (xbox[i] == null && tick % 128 != 0) continue;
+                if (xbox[i] == null && tick % 256 != 0) continue;
                 XState x;
                 if (XInputGetState(i, out x) != 0) { if (xbox[i] != null) log("Xbox pad gone"); xbox[i] = null; continue; }
                 if (xbox[i] == null) log("Xbox pad " + (i + 1) + " found");
@@ -441,10 +489,13 @@ static class LocalPads
                 if ((w & 0x0010) != 0) b |= 1 << 11;
                 if ((w & 0x0040) != 0) b |= 1 << 13;
                 if ((w & 0x0080) != 0) b |= 1 << 14;
-                xbox[i] = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
+                var now = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
                     Program.DirsToHat(d), (byte)b, (byte)(b >> 8) };
+                bool changed = xbox[i] == null || !now.SequenceEqual(xbox[i]);
+                xbox[i] = now;
+                if (changed) Program.InputChanged();
             }
-            tick++; Thread.Sleep(8);
+            tick++; Thread.Sleep(4);
         }
     }
 
@@ -530,7 +581,7 @@ static class LocalPads
         p.VibrationV2 = edge || (p.UpdateVersion == 0 && !p.Usb) || p.UpdateVersion >= 0x0215;
 
         p.OutputReportLength = GetOutputReportByteLength(readHandle);
-        if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 63 : 547;
+        if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 48 : 547;
 
         if (log != null)
         {
@@ -602,7 +653,9 @@ static class LocalPads
                 if (p.Usb)
                 {
                     // USB report: ID, common flags, weak motor, strong motor, reserved bytes.
-                    report = new byte[63];
+                    // 48 bytes is the DualSense's own length. Windows sends no more than that, so a longer
+                    // buffer looks like a failed write.
+                    report = new byte[48];
                     report[0] = 0x02;
                     report[1] = p.VibrationV2 ? (byte)0x02 : (byte)0x03;
                     report[3] = highFrequency;
@@ -754,7 +807,10 @@ static class LocalPads
                     if ((c & 0x20) != 0) b |= 1 << 11;
                     if ((c & 0x40) != 0) b |= 1 << 13;
                     if ((c & 0x80) != 0) b |= 1 << 14;
-                    p.State = new byte[] { r[st], r[st + 1], r[st + 2], r[st + 3], (byte)hats[a & 15], (byte)b, (byte)(b >> 8) };
+                    var now = new byte[] { r[st], r[st + 1], r[st + 2], r[st + 3], (byte)hats[a & 15], (byte)b, (byte)(b >> 8) };
+                    bool changed = p.State == null || !now.SequenceEqual(p.State);
+                    p.State = now;
+                    if (changed) Program.InputChanged();
                 }
             }
         }

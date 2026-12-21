@@ -10,6 +10,8 @@ Run these in the cAIntroller folder while `start.cmd` is open.
 | `caintroller stick l X Y MS` | Tilts the left stick. Use `r` for the right one |
 | `caintroller release` | Lets go of everything |
 | `caintroller shot FILE.png` | Saves a picture of the OBS window |
+| `caintroller rumble-on` | Turns on vibration in the BlueRetro. Only needed once |
+| `caintroller rumble-test` | Tests the DualSense's motors without the PS2 |
 | `caintroller serve [COM5]` | Runs the controller. `start.cmd` does this for you |
 | `caintroller stop` | Ends `serve` |
 | `caintroller version` | Shows which build you have |

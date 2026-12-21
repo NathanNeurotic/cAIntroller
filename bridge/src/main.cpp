@@ -5,7 +5,7 @@
 #include <NimBLEHIDDevice.h>
 #include <Update.h>
 
-static const char kVersion[] = "6";
+static const char kVersion[] = "8";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -72,6 +72,9 @@ struct ServerCb : NimBLEServerCallbacks {
         // BlueRetro stays connected after a failed pairing and does nothing more, so start over.
         if (!i.isEncrypted()) dropLink = true;
     }
+    void onConnParamsUpdate(NimBLEConnInfo &i) override {
+        Serial.printf("I link interval %u us\n", i.getConnInterval() * 1250u);
+    }
 } serverCb;
 
 struct InputCb : NimBLECharacteristicCallbacks {
@@ -92,6 +95,62 @@ struct OutputCb : NimBLECharacteristicCallbacks {
         }
     }
 } outputCb;
+
+// Turns on rumble for BlueRetro's first output. BlueRetro starts with Accessories set to None and
+// then ignores the console's rumble. It answers its web config's requests on this link too, at
+// fixed handles. The setting is two bytes: mode, accessories.
+// Only do this when asked: BlueRetro v1.7.3 does not answer here, and NimBLE drops the link after
+// 30 seconds without an answer.
+static const uint16_t kOutputSelect = 0x0044, kOutputConfig = 0x0046;
+static const uint8_t kAccessoryRumble = 2;
+static volatile bool accessoryBusy = false;
+static bool accessoryWritten;
+
+static int accessoryDone(int error) {
+    accessoryBusy = false;
+    if (error) Serial.printf("A FAILED %d\n", error);
+    else Serial.println(accessoryWritten ? "A ON" : "A ALREADY");
+    return 0;
+}
+static int accessoryRead(uint16_t conn, const ble_gatt_error *e, ble_gatt_attr *attr, void *);
+static int accessorySelected(uint16_t conn, const ble_gatt_error *e, ble_gatt_attr *, void *) {
+    int rc = e->status ? e->status : ble_gattc_read(conn, kOutputConfig, accessoryRead, nullptr);
+    return rc ? accessoryDone(rc) : 0;
+}
+static int accessoryRead(uint16_t conn, const ble_gatt_error *e, ble_gatt_attr *attr, void *) {
+    uint8_t config[2];
+    if (e->status) return accessoryDone(e->status);
+    if (OS_MBUF_PKTLEN(attr->om) != 2 || os_mbuf_copydata(attr->om, 0, 2, config)) return accessoryDone(-1);
+    if (config[1] == kAccessoryRumble) return accessoryDone(0);
+    if (accessoryWritten) return accessoryDone(-2);  // it did not keep the setting
+    accessoryWritten = true;
+    config[1] = kAccessoryRumble;  // keep the mode
+    // Then read it back.
+    int rc = ble_gattc_write_flat(conn, kOutputConfig, config, 2, accessorySelected, nullptr);
+    return rc ? accessoryDone(rc) : 0;
+}
+static void enableRumble() {
+    if (!subscribed || neutralLeft > 0) {
+        Serial.println("A FAILED not connected");
+        return;
+    }
+    Serial.println("A WAIT");
+    if (accessoryBusy) return;
+    accessoryBusy = true;
+    accessoryWritten = false;
+    static const uint8_t first[2] = {0, 0};
+    int rc = ble_gattc_write_flat(linkHandle, kOutputSelect, first, 2, accessorySelected, nullptr);
+    if (rc) accessoryDone(rc);
+}
+
+// BlueRetro allows 7.5 to 15 ms between transfers. Ask for 7.5, so buttons and rumble wait less.
+// If it says no, the link stays as it was.
+static void askFasterLink() {
+    NimBLEServer *server = NimBLEDevice::getServer();
+    uint16_t interval = server->getPeerInfoByHandle(linkHandle).getConnInterval();
+    Serial.printf("I link interval %u us\n", interval * 1250u);
+    if (interval > 6) server->updateConnParams(linkHandle, 6, 6, 0, 300);
+}
 
 static int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -156,6 +215,10 @@ static void handleLine(const char *s, int n) {
         Serial.printf("V %s\n", kVersion);
         return;
     }
+    if (n == 1 && s[0] == 'A') {
+        enableRumble();
+        return;
+    }
     if (s[0] == 'U') {
         update(s);
         return;
@@ -209,6 +272,7 @@ void setup() {
 void loop() {
     static char line[64];
     static int n = 0;
+    static uint32_t sentAt = 0;
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') { line[n] = 0; if (n) handleLine(line, n); n = 0; }
@@ -224,11 +288,17 @@ void loop() {
             send(input, kNeutral);
             memcpy(sent, kNeutral, 7);
             subscribedAt = millis() - 900;
-            if (--neutralLeft == 0) Serial.println("S CONNECTED");
+            if (--neutralLeft == 0) {
+                Serial.println("S CONNECTED");
+                askFasterLink();
+            }
         }
-    } else if (subscribed && memcmp(want, sent, 7)) {
-        if (send(input, want)) memcpy(sent, want, 7);
-        delay(8);
+    } else if (subscribed && memcmp(want, sent, 7) && millis() - sentAt >= 8) {
+        // No faster than the link, or old reports would queue up in front of new ones.
+        if (send(input, want)) {
+            memcpy(sent, want, 7);
+            sentAt = millis();
+        }
     }
     // Start over if pairing fails or stalls.
     if (connected && !subscribed && (dropLink || millis() - linkAt > 10000)) {
