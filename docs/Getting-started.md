@@ -22,7 +22,7 @@ The second board is needed because Windows does not let programs advertise thems
 
 **4. Open `start.cmd`.** Leave its window open. Within about 30 seconds it should say:
 
-To test the PC-side DualSense output independently of the PS2, open another terminal in the cAIntroller folder and run `.\caIntroller.exe rumble-test`. The controller should pulse its small motor, large motor, then both. Keep `start.cmd` running.
+To test the PC-side DualSense output independently of the PS2, open another terminal in the cAIntroller folder and run `.\caintroller.exe rumble-test`. The controller should pulse its small motor, large motor, then both. Keep `start.cmd` running.
 
 ```
 bluetooth: CONNECTED
