@@ -172,6 +172,11 @@ static class Program
                     lock (sendLock) p.Write("?\n");
                     l = p.ReadLine().Trim();
                     if (l.StartsWith("S ")) { if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2)); link = l.Substring(2); Thread.Sleep(200); }
+                    else if (l.Length == 5 && l[0] == 'F')
+                    {
+                        try { LocalPads.SetRumble(Convert.ToByte(l.Substring(1, 2), 16), Convert.ToByte(l.Substring(3, 2), 16)); }
+                        catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
+                    }
                     else if (l.Length > 0) Log("board: " + l);
                 }
             }
@@ -342,7 +347,17 @@ static class Program
 // Reads the person's own controllers. Both paths work while other windows have focus.
 static class LocalPads
 {
-    class Pad { public string Name; public byte[] State; }
+    class Pad
+    {
+        public string Name;
+        public volatile byte[] State;
+        public SafeFileHandle OutputHandle;
+        public bool Usb, CanWrite;
+        public byte Sequence;
+        public int LastLow = -1, LastHigh = -1;
+        public bool RumbleLogged, RumbleErrorLogged;
+        public readonly object OutputLock = new object();
+    }
     static readonly Dictionary<string, Pad> sony = new Dictionary<string, Pad>();
     static Action<string> log;
 
@@ -407,6 +422,101 @@ static class LocalPads
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern SafeFileHandle CreateFileW(string n, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool WriteFile(SafeFileHandle h, byte[] data, uint count, out uint written, IntPtr overlapped);
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool HidD_SetOutputReport(SafeFileHandle h, byte[] report, uint length);
+
+    static uint Crc32Byte(uint crc, byte value)
+    {
+        crc ^= value;
+        for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0u);
+        return crc;
+    }
+
+    static uint DualSenseBluetoothCrc(byte[] report, int length)
+    {
+        uint crc = Crc32Byte(0xFFFFFFFFu, 0xA2);
+        for (int i = 0; i < length; i++) crc = Crc32Byte(crc, report[i]);
+        return ~crc;
+    }
+
+    public static void SetRumble(byte lowFrequency, byte highFrequency)
+    {
+        Pad[] pads;
+        lock (sony) pads = sony.Values.Where(p => p.State != null && p.CanWrite && p.OutputHandle != null
+            && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
+
+        foreach (var p in pads)
+        {
+            lock (p.OutputLock)
+            {
+                if (p.LastLow == lowFrequency && p.LastHigh == highFrequency) continue;
+                byte[] report;
+                bool ok;
+                int error = 0;
+                try
+                {
+                    if (p.Usb)
+                    {
+                        // DualSense USB output report: ID 0x02, valid flags, weak/right then strong/left.
+                        report = new byte[63];
+                        report[0] = 0x02;
+                        report[1] = 0x03; // select classic haptics and enable compatible vibration
+                        report[3] = highFrequency;
+                        report[4] = lowFrequency;
+                        uint written;
+                        ok = WriteFile(p.OutputHandle, report, (uint)report.Length, out written, IntPtr.Zero)
+                            && written == (uint)report.Length;
+                        if (!ok) error = Marshal.GetLastWin32Error();
+                    }
+                    else
+                    {
+                        // DualSense Bluetooth report adds sequence/tag bytes and a CRC32 seeded with 0xA2.
+                        report = new byte[78];
+                        report[0] = 0x31;
+                        report[1] = (byte)((p.Sequence++ & 0x0F) << 4);
+                        report[2] = 0x10;
+                        report[3] = 0x03;
+                        report[5] = highFrequency;
+                        report[6] = lowFrequency;
+                        uint crc = DualSenseBluetoothCrc(report, report.Length - 4);
+                        report[report.Length - 4] = (byte)crc;
+                        report[report.Length - 3] = (byte)(crc >> 8);
+                        report[report.Length - 2] = (byte)(crc >> 16);
+                        report[report.Length - 1] = (byte)(crc >> 24);
+                        ok = HidD_SetOutputReport(p.OutputHandle, report, (uint)report.Length);
+                        if (!ok) error = Marshal.GetLastWin32Error();
+                    }
+                }
+                catch (Exception e)
+                {
+                    ok = false;
+                    if (log != null) log(p.Name + " rumble output failed: " + e.GetBaseException().Message);
+                    p.RumbleErrorLogged = true;
+                }
+
+                if (ok)
+                {
+                    p.LastLow = lowFrequency;
+                    p.LastHigh = highFrequency;
+                    p.RumbleErrorLogged = false;
+                    if (!p.RumbleLogged)
+                    {
+                        if (log != null) log(p.Name + " rumble feedback received");
+                        p.RumbleLogged = true;
+                    }
+                }
+                else if (!p.RumbleErrorLogged)
+                {
+                    if (log != null) log(p.Name + " rumble output failed: Win32 error " + error);
+                    p.RumbleErrorLogged = true;
+                }
+            }
+        }
+    }
 
     static void FindSony()
     {
@@ -423,10 +533,25 @@ static class LocalPads
                     // DualSense and DualSense Edge, by USB or Bluetooth
                     if (!id.Contains("054c") || !(id.Contains("pid_0ce6") || id.Contains("pid&0ce6") || id.Contains("pid_0df2") || id.Contains("pid&0df2"))) continue;
                     lock (sony) { if (sony.ContainsKey(id)) continue; }
-                    var h = CreateFileW(d.Id, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
-                    if (h.IsInvalid) continue;
+                    // Prefer one read/write handle. If the driver refuses that, open separate
+                    // read and write handles so controller input remains available.
+                    var h = CreateFileW(d.Id, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    SafeFileHandle output = h;
+                    bool canWrite = !h.IsInvalid;
+                    if (h.IsInvalid)
+                    {
+                        h.Dispose();
+                        h = CreateFileW(d.Id, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                        if (h.IsInvalid) { h.Dispose(); continue; }
+                        output = CreateFileW(d.Id, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                        canWrite = !output.IsInvalid;
+                    }
                     bool usb = id.Contains("vid_054c");
-                    var p = new Pad { Name = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")" };
+                    var p = new Pad {
+                        Name = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")",
+                        Usb = usb, CanWrite = canWrite, OutputHandle = canWrite ? output : null
+                    };
+                    if (!canWrite && !ReferenceEquals(output, h)) try { output.Dispose(); } catch { }
                     lock (sony) sony[id] = p;
                     log(p.Name + " found");
                     string key = id;
@@ -472,6 +597,11 @@ static class LocalPads
             }
         }
         catch (Exception) { }
+        p.State = null;
+        if (p.OutputHandle != null && !ReferenceEquals(p.OutputHandle, h))
+        {
+            lock (p.OutputLock) try { p.OutputHandle.Dispose(); } catch { }
+        }
         lock (sony) sony.Remove(id);
         log(p.Name + " gone");
     }

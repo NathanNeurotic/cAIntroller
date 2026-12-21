@@ -24,7 +24,8 @@ Not yet confirmed on a console:
 - The fixed BlueRetro on a board installed inside a console (HW2)
 - Playing whole games with the fixed BlueRetro
 - The `stick` command
-- A DualSense over Bluetooth
+- A DualSense over Bluetooth input and rumble forwarding
+- Physical rumble feedback from PS2 games to a DualSense (USB or Bluetooth)
 - Xbox controllers
 - Other BlueRetro versions, which should work going by their source
 - Other consoles that BlueRetro supports

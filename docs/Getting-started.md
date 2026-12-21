@@ -18,6 +18,8 @@ The second board is needed because Windows does not let programs advertise thems
 
 **3. Turn on the PS2.** Switch off other controllers paired to its BlueRetro, so it is looking for a new one.
 
+**For vibration:** open [BlueRetro's web config](https://blueretro.io), select the PS2's first output, set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save. BlueRetro defaults to **None**, which disables PS2 rumble output.
+
 **4. Open `start.cmd`.** Leave its window open. Within about 30 seconds it should say:
 
 ```
