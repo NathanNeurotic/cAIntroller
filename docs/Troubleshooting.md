@@ -44,11 +44,13 @@ With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts 
 
 ## Buttons work, but the DualSense does not vibrate
 
-1. In [BlueRetro's web config](https://blueretro.io), select the PS2 output used by the adapter. Set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save. The default **None** setting disables vibration.
-2. Update the PC-side ESP32 board with the firmware from the same cAIntroller release. Close `start.cmd`, then run `.\caintroller.exe update` in the download folder.
-3. Test with a PS2 game that supports DualShock 2 vibration. The small motor is binary; the large motor is variable.
+1. In [BlueRetro's web config](https://blueretro.io), select the PS2 output used by the adapter. Set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save.
+2. Download the newest `cAIntroller-windows.zip` and replace the Windows application. This fix changes the PC application only; if you already installed firmware version 6 from the previous rumble update, you do not need to reflash the ESP32.
+3. While `start.cmd` is running, open another terminal in the cAIntroller folder and run `.\caIntroller.exe rumble-test`. This tests the DualSense directly without relying on PS2 or BlueRetro vibration.
+4. If the direct test works but PS2 vibration does not, watch the cAIntroller window for `PS2 rumble request`. If that message never appears, the problem is upstream of Windows output.
+5. If the direct test does not work, provide the startup lines showing the DualSense transport, HID output length, rumble version, and any output errors.
 
-The PC-side board must be running firmware version 6 or newer for rumble forwarding.
+For Bluetooth, startup should report **Bluetooth enhanced mode enabled** and normally an output-report length of **547 bytes**. The application reads the controller's feature reports to enable enhanced mode and selects the correct legacy or V2 rumble flags automatically. Windows HID output is padded to the collection's reported output length.
 
 ## Several serial ports
 

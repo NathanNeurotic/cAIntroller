@@ -7,9 +7,9 @@ agent or script <- caintroller shot <- OBS <- capture card <--------------------
 DualSense vibration <- Windows <- USB serial <- ESP32 <- BLE HID output <- BlueRetro <- PS2
 ```
 
-- **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB.
-- **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad.
-- **BlueRetro** pairs with it like any other controller. Its rumble output report travels back through the board to Windows, which forwards the two motor levels to the DualSense. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
+- **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB. It also reads BlueRetro's rumble output and forwards it to the DualSense using Windows HID output reports.
+- **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad and exposes the PID rumble output report that BlueRetro writes.
+- **BlueRetro** pairs with it like any other controller. Its rumble output travels back through the board to Windows, which sends the DualSense USB or Bluetooth output report through the HID interrupt path. Bluetooth controllers are initialized into enhanced report mode first. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
 - **OBS** shows the capture card, and `shot` saves a picture of its window.
 
 The PC repeats the controller state about 10 times a second. If the board hears nothing for half a second, it lets go of every button.

@@ -60,6 +60,7 @@ static class Program
         Console.WriteLine("caintroller stop                          end serve");
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close serve first)");
         Console.WriteLine("caintroller version                       show which build this is");
+        Console.WriteLine("caintroller rumble-test                   test the connected DualSense motors");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
 
@@ -155,6 +156,7 @@ static class Program
     static void BoardLoop(string name)
     {
         string last = "";
+        int lastRumbleLow = -1, lastRumbleHigh = -1;
         while (true)
         {
             SerialPort p = null;
@@ -183,7 +185,18 @@ static class Program
                         }
                         if (l.Length == 5 && l[0] == 'F')
                         {
-                            try { LocalPads.SetRumble(Convert.ToByte(l.Substring(1, 2), 16), Convert.ToByte(l.Substring(3, 2), 16)); }
+                            try
+                            {
+                                byte low = Convert.ToByte(l.Substring(1, 2), 16);
+                                byte high = Convert.ToByte(l.Substring(3, 2), 16);
+                                if (low != lastRumbleLow || high != lastRumbleHigh)
+                                {
+                                    Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
+                                    lastRumbleLow = low;
+                                    lastRumbleHigh = high;
+                                }
+                                LocalPads.SetRumble(low, high);
+                            }
                             catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
                         }
                         else if (l.Length > 0) Log("board: " + l);
@@ -289,6 +302,7 @@ static class Program
         if (a.Length == 0) return "ERROR empty command";
         if (a[0] == "status") return link + ", your controllers: " + LocalPads.Names();
         if (a[0] == "stop") { Neutral(); return "OK"; }
+        if (a[0] == "rumble-test") return LocalPads.TestRumble();
         if (link != "CONNECTED") return "ERROR BlueRetro is not connected: " + link;
         if (a[0] == "release") { Neutral(); return "OK"; }
         if (a[0] == "press" && a.Length >= 2) return Press(a[1], Ms(a.Length > 2 ? a[2] : "100"));
@@ -363,7 +377,8 @@ static class LocalPads
         public string Name;
         public volatile byte[] State;
         public SafeFileHandle OutputHandle;
-        public bool Usb, CanWrite;
+        public bool Usb, CanWrite, BluetoothEnhanced, VibrationV2;
+        public int OutputReportLength, UpdateVersion;
         public byte Sequence;
         public int LastLow = -1, LastHigh = -1;
         public bool RumbleLogged, RumbleErrorLogged;
@@ -389,7 +404,9 @@ static class LocalPads
     {
         var n = new List<string>();
         for (int i = 0; i < 4; i++) if (xbox[i] != null) n.Add("Xbox pad " + (i + 1));
-        lock (sony) n.AddRange(sony.Values.Where(p => p.State != null).Select(p => p.Name));
+        lock (sony) n.AddRange(sony.Values.Where(p => p.State != null).Select(p =>
+            p.Name + " [HID output " + (p.CanWrite ? "ready" : "read-only")
+            + ", " + p.OutputReportLength + " bytes, rumble V" + (p.VibrationV2 ? "2" : "1") + "]"));
         return n.Count == 0 ? "none" : string.Join(", ", n);
     }
 
@@ -437,8 +454,30 @@ static class LocalPads
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool WriteFile(SafeFileHandle h, byte[] data, uint count, out uint written, IntPtr overlapped);
     [DllImport("hid.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
+    [return: MarshalAs(UnmanagedType.U1)]
     static extern bool HidD_SetOutputReport(SafeFileHandle h, byte[] report, uint length);
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool HidD_GetFeature(SafeFileHandle h, byte[] report, uint length);
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool HidD_GetPreparsedData(SafeFileHandle h, out IntPtr preparsedData);
+    [DllImport("hid.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool HidD_FreePreparsedData(IntPtr preparsedData);
+    [DllImport("hid.dll", SetLastError = true)]
+    static extern int HidP_GetCaps(IntPtr preparsedData, out HidpCaps caps);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HidpCaps
+    {
+        public ushort Usage, UsagePage, InputReportByteLength, OutputReportByteLength, FeatureReportByteLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 17)]
+        public ushort[] Reserved;
+        public ushort NumberLinkCollectionNodes, NumberInputButtonCaps, NumberInputValueCaps, NumberInputDataIndices;
+        public ushort NumberOutputButtonCaps, NumberOutputValueCaps, NumberOutputDataIndices;
+        public ushort NumberFeatureButtonCaps, NumberFeatureValueCaps, NumberFeatureDataIndices;
+    }
 
     static uint Crc32Byte(uint crc, byte value)
     {
@@ -454,68 +493,161 @@ static class LocalPads
         return ~crc;
     }
 
-    public static void SetRumble(byte lowFrequency, byte highFrequency)
+    static bool GetFeatureReport(SafeFileHandle h, byte reportId, out byte[] report)
+    {
+        report = new byte[64];
+        report[0] = reportId;
+        return HidD_GetFeature(h, report, (uint)report.Length);
+    }
+
+    static int GetOutputReportByteLength(SafeFileHandle h)
+    {
+        IntPtr preparsed = IntPtr.Zero;
+        if (!HidD_GetPreparsedData(h, out preparsed) || preparsed == IntPtr.Zero) return 0;
+        try
+        {
+            HidpCaps caps;
+            int status = HidP_GetCaps(preparsed, out caps);
+            return status == 0x00110000 ? caps.OutputReportByteLength : 0;
+        }
+        finally { HidD_FreePreparsedData(preparsed); }
+    }
+
+    static void InitializeDualSenseOutput(Pad p, SafeFileHandle readHandle, string id)
+    {
+        byte[] feature;
+        bool calibrationRead = false;
+        if (!p.Usb) calibrationRead = GetFeatureReport(readHandle, 0x05, out feature);
+        bool firmwareRead = GetFeatureReport(readHandle, 0x20, out feature);
+        p.UpdateVersion = firmwareRead ? feature[44] | (feature[45] << 8) : 0;
+
+        // A feature read switches Bluetooth DualSense controllers from their simple
+        // 0x01 input mode to the enhanced 0x31 mode required for full output support.
+        p.BluetoothEnhanced = p.Usb || calibrationRead || firmwareRead;
+        bool edge = id.Contains("pid_0df2") || id.Contains("pid&0df2");
+        // If Bluetooth firmware info is unavailable, follow SDL's conservative assumption
+        // that the controller is on updated firmware and use the V2 compatible mode.
+        p.VibrationV2 = edge || (p.UpdateVersion == 0 && !p.Usb) || p.UpdateVersion >= 0x0215;
+
+        p.OutputReportLength = GetOutputReportByteLength(readHandle);
+        if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 63 : 547;
+
+        if (log != null)
+        {
+            log(p.Name + " HID output length " + p.OutputReportLength
+                + ", rumble V" + (p.VibrationV2 ? "2" : "1")
+                + (p.Usb ? "" : (p.BluetoothEnhanced ? ", Bluetooth enhanced mode enabled" : ", WARNING: Bluetooth enhanced mode not confirmed")));
+        }
+    }
+
+    static bool WriteHidOutput(Pad p, byte[] report, out int error)
+    {
+        int length = Math.Max(report.Length, p.OutputReportLength);
+        byte[] buffer = new byte[length];
+        Buffer.BlockCopy(report, 0, buffer, 0, report.Length);
+        uint written;
+        bool ok = WriteFile(p.OutputHandle, buffer, (uint)buffer.Length, out written, IntPtr.Zero)
+            && written == (uint)buffer.Length;
+        error = ok ? 0 : Marshal.GetLastWin32Error();
+        return ok;
+    }
+
+    public static string TestRumble()
     {
         Pad[] pads;
-        lock (sony) pads = sony.Values.Where(p => p.State != null && p.CanWrite && p.OutputHandle != null
+        lock (sony) pads = sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
+            && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
+        if (pads.Length == 0) return "ERROR no writable DualSense output handle is available";
+
+        bool ok = true;
+        try
+        {
+            if (!SetRumble(0, 255)) ok = false;
+            Thread.Sleep(250);
+            if (!SetRumble(255, 0)) ok = false;
+            Thread.Sleep(250);
+            if (!SetRumble(255, 255)) ok = false;
+            Thread.Sleep(250);
+        }
+        finally
+        {
+            if (!SetRumble(0, 0)) ok = false;
+        }
+        return ok ? "OK Windows accepted the HID writes; check for three motor pulses"
+            : "ERROR one or more HID writes failed; see the cAIntroller log";
+    }
+
+    public static bool SetRumble(byte lowFrequency, byte highFrequency)
+    {
+        Pad[] pads;
+        lock (sony) pads = sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
             && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
 
+        if (pads.Length == 0)
+        {
+            if (log != null) log("PS2 rumble arrived, but no writable DualSense output handle is available");
+            return false;
+        }
+
+        bool allOk = true;
         foreach (var p in pads)
         {
             lock (p.OutputLock)
             {
                 if (p.LastLow == lowFrequency && p.LastHigh == highFrequency) continue;
                 byte[] report;
+                int writeError = 0, controlError = 0;
                 bool ok;
-                int error = 0;
+                string method = "interrupt";
+                if (p.Usb)
+                {
+                    // USB report: ID, common flags, weak motor, strong motor, reserved bytes.
+                    report = new byte[63];
+                    report[0] = 0x02;
+                    report[1] = p.VibrationV2 ? (byte)0x02 : (byte)0x03;
+                    report[3] = highFrequency;
+                    report[4] = lowFrequency;
+                    if (p.VibrationV2) report[39] = 0x04; // valid_flag2: compatible vibration v2
+                }
+                else
+                {
+                    // Bluetooth report: ID, sequence, tag, common block, reserved bytes, CRC32.
+                    report = new byte[78];
+                    report[0] = 0x31;
+                    report[1] = (byte)((p.Sequence++ & 0x0F) << 4);
+                    report[2] = 0x10;
+                    report[3] = p.VibrationV2 ? (byte)0x02 : (byte)0x03;
+                    report[5] = highFrequency; // weak/right motor
+                    report[6] = lowFrequency;  // strong/left motor
+                    if (p.VibrationV2) report[41] = 0x04; // valid_flag2: compatible vibration v2
+                    uint crc = DualSenseBluetoothCrc(report, report.Length - 4);
+                    report[report.Length - 4] = (byte)crc;
+                    report[report.Length - 3] = (byte)(crc >> 8);
+                    report[report.Length - 2] = (byte)(crc >> 16);
+                    report[report.Length - 1] = (byte)(crc >> 24);
+                }
+
                 try
                 {
-                    if (p.Usb)
+                    // WriteFile uses the HID interrupt output path. Windows requires the
+                    // collection's longest output-report length, not just this report's length.
+                    ok = WriteHidOutput(p, report, out writeError);
+                    if (!ok)
                     {
-                        // DualSense USB output report: ID 0x02, valid flags, weak/right then strong/left.
-                        report = new byte[63];
-                        report[0] = 0x02;
-                        report[1] = 0x03; // select classic haptics and enable compatible vibration
-                        report[3] = highFrequency;
-                        report[4] = lowFrequency;
-                        uint written;
-                        ok = WriteFile(p.OutputHandle, report, (uint)report.Length, out written, IntPtr.Zero)
-                            && written == (uint)report.Length;
-                        if (!ok) error = Marshal.GetLastWin32Error();
-                    }
-                    else
-                    {
-                        // DualSense Bluetooth report adds sequence/tag bytes and a CRC32 seeded with 0xA2.
-                        report = new byte[78];
-                        report[0] = 0x31;
-                        report[1] = (byte)((p.Sequence++ & 0x0F) << 4);
-                        report[2] = 0x10;
-                        report[3] = 0x03;
-                        report[5] = highFrequency;
-                        report[6] = lowFrequency;
-                        uint crc = DualSenseBluetoothCrc(report, report.Length - 4);
-                        report[report.Length - 4] = (byte)crc;
-                        report[report.Length - 3] = (byte)(crc >> 8);
-                        report[report.Length - 2] = (byte)(crc >> 16);
-                        report[report.Length - 1] = (byte)(crc >> 24);
-                        ok = HidD_SetOutputReport(p.OutputHandle, report, (uint)report.Length);
-                        if (!ok)
-                        {
-                            error = Marshal.GetLastWin32Error();
-                            // Some Windows Bluetooth HID stacks reject the acknowledged path.
-                            // Fall back to WriteFile, while keeping the acknowledged path primary.
-                            uint written;
-                            ok = WriteFile(p.OutputHandle, report, (uint)report.Length, out written, IntPtr.Zero)
-                                && written == (uint)report.Length;
-                            if (!ok) error = Marshal.GetLastWin32Error();
-                        }
+                        // Keep the control-transfer path as a compatibility fallback only.
+                        method = "control fallback";
+                        int length = Math.Max(report.Length, p.OutputReportLength);
+                        byte[] buffer = new byte[length];
+                        Buffer.BlockCopy(report, 0, buffer, 0, report.Length);
+                        ok = HidD_SetOutputReport(p.OutputHandle, buffer, (uint)buffer.Length);
+                        if (!ok) controlError = Marshal.GetLastWin32Error();
                     }
                 }
                 catch (Exception e)
                 {
                     ok = false;
-                    if (log != null) log(p.Name + " rumble output failed: " + e.GetBaseException().Message);
-                    p.RumbleErrorLogged = true;
+                    writeError = Marshal.GetLastWin32Error();
+                    if (log != null) log(p.Name + " rumble output exception: " + e.GetBaseException().Message);
                 }
 
                 if (ok)
@@ -525,17 +657,23 @@ static class LocalPads
                     p.RumbleErrorLogged = false;
                     if (!p.RumbleLogged)
                     {
-                        if (log != null) log(p.Name + " rumble feedback received");
+                        if (log != null) log(p.Name + " HID " + method + " write accepted; motors not independently observable");
                         p.RumbleLogged = true;
                     }
                 }
-                else if (!p.RumbleErrorLogged)
+                else
                 {
-                    if (log != null) log(p.Name + " rumble output failed: Win32 error " + error);
-                    p.RumbleErrorLogged = true;
+                    allOk = false;
+                    if (!p.RumbleErrorLogged)
+                    {
+                        if (log != null) log(p.Name + " rumble output failed: WriteFile error " + writeError
+                            + (controlError != 0 ? ", HidD_SetOutputReport error " + controlError : ""));
+                        p.RumbleErrorLogged = true;
+                    }
                 }
             }
         }
+        return allOk;
     }
 
     static void FindSony()
@@ -566,12 +704,16 @@ static class LocalPads
                         output = CreateFileW(d.Id, 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
                         canWrite = !output.IsInvalid;
                     }
-                    bool usb = id.Contains("vid_054c");
+                    bool bluetoothPath = id.Contains("{00001124-0000-1000-8000-00805f9b34fb}")
+                        || id.Contains("{00001812-0000-1000-8000-00805f9b34fb}")
+                        || id.Contains("bthenum") || id.Contains("bthledevice");
+                    bool usb = id.Contains("vid_054c") && !bluetoothPath;
                     var p = new Pad {
                         Name = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")",
                         Usb = usb, CanWrite = canWrite, OutputHandle = canWrite ? output : null
                     };
                     if (!canWrite && !ReferenceEquals(output, h)) try { output.Dispose(); } catch { }
+                    InitializeDualSenseOutput(p, h, id);
                     lock (sony) sony[id] = p;
                     log(p.Name + (canWrite ? " found" : " found (input only; rumble output unavailable)"));
                     string key = id;
