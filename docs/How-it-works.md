@@ -38,6 +38,8 @@ The board normally uses its own Bluetooth address and saves the pairing, so Blue
 
 BlueRetro v1.7.3 does nothing more after a failed pairing, so the board disconnects and tries again.
 
+The board turns on rumble by writing to BlueRetro's own settings over the controller's connection. It only does this when asked, because BlueRetro v1.7.3 does not answer there and the connection then drops after 30 seconds.
+
 ## Serial protocol
 
 115200 baud, one line at a time. Leave DTR and RTS off, because they can reset the board.
@@ -47,6 +49,7 @@ BlueRetro v1.7.3 does nothing more after a failed pairing, so the board disconne
 | `R` + 14 hex digits | to board | Left X, left Y, right X, right Y, D-pad, buttons low, buttons high |
 | `?` | to board | Ask for the status |
 | `V` | to board | Ask for the firmware version. It answers `V` and the version |
+| `A` | to board | Turn on rumble for BlueRetro's first output. It answers `A WAIT`, then `A ON`, `A ALREADY` or `A FAILED` and a reason |
 | `U` + size + MD5 | to board | Start a firmware update. It answers `U READY`, then `K` after each 1 KB block, then `U DONE` or `U FAILED` |
 | `S WAITING`, `S PAIRING`, `S CONNECTED` | from board | Status |
 | `F` + four hex digits | from board | Large/low-frequency then small/high-frequency rumble levels |

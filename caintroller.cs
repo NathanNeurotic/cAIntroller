@@ -61,6 +61,7 @@ static class Program
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close serve first)");
         Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("caintroller rumble-test                   test the connected DualSense motors");
+        Console.WriteLine("caintroller rumble-on                     turn on rumble in the BlueRetro (once)");
         Console.WriteLine("buttons: up down left right " + string.Join(" ", Buttons.Keys));
     }
 
@@ -183,7 +184,8 @@ static class Program
                             link = l.Substring(2);
                             break;
                         }
-                        if (l.Length == 5 && l[0] == 'F')
+                        if (l.StartsWith("A ")) { rumbleSetting = l.Substring(2); Log("board: " + l); }
+                        else if (l.Length == 5 && l[0] == 'F')
                         {
                             try
                             {
@@ -296,6 +298,36 @@ static class Program
         return ok ? "OK" : "ERROR report not delivered";
     }
 
+    // The board's last answer about BlueRetro's rumble setting.
+    static volatile string rumbleSetting;
+    static string RumbleOn()
+    {
+        rumbleSetting = "";
+        for (var t = Stopwatch.StartNew(); t.ElapsedMilliseconds < 6000; Thread.Sleep(20))
+        {
+            string s = rumbleSetting;
+            // The board is not ready for the first seconds of a connection, so ask again.
+            bool early = s == "FAILED not connected" && t.ElapsedMilliseconds < 4000;
+            if (s == "" || early)
+            {
+                if (early) Thread.Sleep(500);
+                rumbleSetting = null;
+                lock (sendLock)
+                {
+                    if (port == null) return "ERROR no board";
+                    port.Write("A\n");
+                }
+                continue;
+            }
+            if (s == "ON") return "OK rumble is now on in the BlueRetro";
+            if (s == "ALREADY") return "OK rumble was already on in the BlueRetro";
+            if (s != null && s != "WAIT") return "ERROR BlueRetro did not accept the setting: " + s;
+        }
+        return rumbleSetting == null
+            ? "ERROR the board needs firmware 7 or newer. Close start.cmd and run 'caintroller update'"
+            : "ERROR this BlueRetro does not answer. Set Accessories to Rumble at blueretro.io instead. The controller may reconnect once";
+    }
+
     static string Handle(string line)
     {
         var a = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
@@ -304,6 +336,7 @@ static class Program
         if (a[0] == "stop") { Neutral(); return "OK"; }
         if (a[0] == "rumble-test") return LocalPads.TestRumble();
         if (link != "CONNECTED") return "ERROR BlueRetro is not connected: " + link;
+        if (a[0] == "rumble-on") return RumbleOn();
         if (a[0] == "release") { Neutral(); return "OK"; }
         if (a[0] == "press" && a.Length >= 2) return Press(a[1], Ms(a.Length > 2 ? a[2] : "100"));
         if (a[0] == "seq" && a.Length >= 2)
@@ -530,7 +563,7 @@ static class LocalPads
         p.VibrationV2 = edge || (p.UpdateVersion == 0 && !p.Usb) || p.UpdateVersion >= 0x0215;
 
         p.OutputReportLength = GetOutputReportByteLength(readHandle);
-        if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 63 : 547;
+        if (p.OutputReportLength <= 0) p.OutputReportLength = p.Usb ? 48 : 547;
 
         if (log != null)
         {
@@ -602,7 +635,9 @@ static class LocalPads
                 if (p.Usb)
                 {
                     // USB report: ID, common flags, weak motor, strong motor, reserved bytes.
-                    report = new byte[63];
+                    // 48 bytes is the DualSense's own length. Windows sends no more than that, so a longer
+                    // buffer looks like a failed write.
+                    report = new byte[48];
                     report[0] = 0x02;
                     report[1] = p.VibrationV2 ? (byte)0x02 : (byte)0x03;
                     report[3] = highFrequency;

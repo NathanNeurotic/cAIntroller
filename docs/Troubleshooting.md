@@ -44,11 +44,15 @@ With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts 
 
 ## Buttons work, but the DualSense does not vibrate
 
-1. In [BlueRetro's web config](https://blueretro.io), select the PS2 output used by the adapter. Set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save.
-2. Download the newest `cAIntroller-windows.zip` and replace the Windows application. This fix changes the PC application only; if you already installed firmware version 6 from the previous rumble update, you do not need to reflash the ESP32.
-3. While `start.cmd` is running, open another terminal in the cAIntroller folder and run `.\caIntroller.exe rumble-test`. This tests the DualSense directly without relying on PS2 or BlueRetro vibration.
-4. If the direct test works but PS2 vibration does not, watch the cAIntroller window for `PS2 rumble request`. If that message never appears, the problem is upstream of Windows output.
-5. If the direct test does not work, provide the startup lines showing the DualSense transport, HID output length, rumble version, and any output errors.
+With `start.cmd` open, use another terminal in the same folder.
+
+1. Run `.\caintroller.exe rumble-test`. The controller should pulse three times. If it does not, the problem is between the PC and the controller. Send us the lines the `start.cmd` window shows about the DualSense.
+2. If that works, run `.\caintroller.exe rumble-on`. BlueRetro starts with rumble turned off, and then ignores the PS2's vibration. This turns it on and BlueRetro remembers it.
+3. If it says the board needs newer firmware, [update the board](Install-firmware.md#update-later-without-the-button), then try again.
+4. If it says the BlueRetro does not answer, open [BlueRetro's web config](https://blueretro.io), select the first output, set **Accessories** to **Rumble** and save. BlueRetro v1.7.3 needs this. The controller may disconnect once and come back.
+5. Play a game with vibration turned on in its own settings. The `start.cmd` window should show `PS2 rumble request`. The PS2's own menu does not vibrate.
+
+If your BlueRetro uses separate settings for each game, run `rumble-on` with that game running.
 
 For Bluetooth, startup should report **Bluetooth enhanced mode enabled** and normally an output-report length of **547 bytes**. The application reads the controller's feature reports to enable enhanced mode and selects the correct legacy or V2 rumble flags automatically. Windows HID output is padded to the collection's reported output length.
 

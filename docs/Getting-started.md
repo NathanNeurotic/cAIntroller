@@ -18,11 +18,7 @@ The second board is needed because Windows does not let programs advertise thems
 
 **3. Turn on the PS2.** Switch off other controllers paired to its BlueRetro, so it is looking for a new one.
 
-**For vibration:** open [BlueRetro's web config](https://blueretro.io), select the PS2's first output, set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save. BlueRetro defaults to **None**, which disables PS2 rumble output.
-
 **4. Open `start.cmd`.** Leave its window open. Within about 30 seconds it should say:
-
-To test the PC-side DualSense output independently of the PS2, open another terminal in the cAIntroller folder and run `.\caintroller.exe rumble-test`. The controller should pulse its small motor, large motor, then both. Keep `start.cmd` running.
 
 ```
 bluetooth: CONNECTED
@@ -41,6 +37,14 @@ Windows may warn that the program is from an unknown publisher, because it is no
 ```
 
 The menu on the PS2 should move, and `screen.png` should show your OBS window.
+
+**7. Turn on vibration,** if you use a DualSense. BlueRetro ignores the PS2's vibration until this is set. You only need to do it once:
+
+```powershell
+.\caintroller.exe rumble-on
+```
+
+Vibration must also be on in the game. If it does not work, see [Troubleshooting](Troubleshooting.md#buttons-work-but-the-dualsense-does-not-vibrate).
 
 Next: [give it to your agent](Using-with-agents.md).
 
