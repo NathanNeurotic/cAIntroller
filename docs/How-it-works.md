@@ -4,11 +4,12 @@
 agent or script -> caintroller.exe -> USB -> ESP32 -> Bluetooth -> BlueRetro -> PS2
                                                                                  |
 agent or script <- caintroller shot <- OBS <- capture card <---------------------+
+DualSense vibration <- Windows <- USB serial <- ESP32 <- BLE HID output <- BlueRetro <- PS2
 ```
 
 - **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB.
 - **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad.
-- **BlueRetro** pairs with it like any other controller, so it needs no changes. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
+- **BlueRetro** pairs with it like any other controller. Its rumble output report travels back through the board to Windows, which forwards the two motor levels to the DualSense. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
 - **OBS** shows the capture card, and `shot` saves a picture of its window.
 
 The PC repeats the controller state about 10 times a second. If the board hears nothing for half a second, it lets go of every button.
@@ -48,6 +49,7 @@ BlueRetro v1.7.3 does nothing more after a failed pairing, so the board disconne
 | `V` | to board | Ask for the firmware version. It answers `V` and the version |
 | `U` + size + MD5 | to board | Start a firmware update. It answers `U READY`, then `K` after each 1 KB block, then `U DONE` or `U FAILED` |
 | `S WAITING`, `S PAIRING`, `S CONNECTED` | from board | Status |
+| `F` + four hex digits | from board | Large/low-frequency then small/high-frequency rumble levels |
 | `I ...` | from board | Information for people |
 
 Sticks are centred at 128. The D-pad is 0 when released, then 1 to 8 clockwise from up.

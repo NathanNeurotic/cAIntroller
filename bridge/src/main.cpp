@@ -5,7 +5,7 @@
 #include <NimBLEHIDDevice.h>
 #include <Update.h>
 
-static const char kVersion[] = "5";
+static const char kVersion[] = "6";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -21,6 +21,12 @@ static const uint8_t kMap[] = {
     // 15 buttons and one padding bit
     0x05,0x09, 0x19,0x01, 0x29,0x0F, 0x15,0x00, 0x25,0x01,
     0x75,0x01, 0x95,0x0F, 0x81,0x02, 0x75,0x01, 0x95,0x01, 0x81,0x03,
+    // Generic PID rumble output report. BlueRetro recognises the two Magnitude usages
+    // and writes large/low-frequency then small/high-frequency motor values.
+    0x05,0x0F, 0x09,0x92, 0xA1,0x02, 0x85,0x02,
+    0x09,0x70, 0x09,0x70,
+    0x15,0x00, 0x26,0xFF,0x00, 0x75,0x08, 0x95,0x02, 0x91,0x02,
+    0xC0,
     0xC0};
 static const uint8_t kNeutral[7] = {128, 128, 128, 128, 0, 0, 0};
 
@@ -32,6 +38,7 @@ static bool send(NimBLECharacteristic *c, const uint8_t *r, bool notify = true) 
 }
 
 static NimBLECharacteristic *input;
+static NimBLECharacteristic *output;
 static volatile uint16_t linkHandle = 0xFFFF;
 static volatile uint32_t linkAt = 0;
 static uint8_t want[7], sent[7];
@@ -75,6 +82,16 @@ struct InputCb : NimBLECharacteristicCallbacks {
         Serial.printf("I subscribed %u\n", v);
     }
 } inputCb;
+
+struct OutputCb : NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic *c, NimBLEConnInfo &) override {
+        auto value = c->getValue();
+        if (value.length() >= 2) {
+            // F + large/low-frequency motor + small/high-frequency motor.
+            Serial.printf("F%02X%02X\n", (uint8_t)value[0], (uint8_t)value[1]);
+        }
+    }
+} outputCb;
 
 static int hexDigit(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -176,6 +193,8 @@ void setup() {
     hid->setHidInfo(0x00, 0x01);
     input = hid->getInputReport(1);
     input->setCallbacks(&inputCb);
+    output = hid->getOutputReport(2);
+    if (output) output->setCallbacks(&outputCb);
     send(input, kNeutral, false);
     hid->startServices();
     NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
