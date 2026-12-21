@@ -88,7 +88,7 @@ struct OutputCb : NimBLECharacteristicCallbacks {
         auto value = c->getValue();
         if (value.length() >= 2) {
             // F + large/low-frequency motor + small/high-frequency motor.
-            Serial.printf("F%02X%02X\\n", (uint8_t)value[0], (uint8_t)value[1]);
+            Serial.printf("F%02X%02X\n", (uint8_t)value[0], (uint8_t)value[1]);
         }
     }
 } outputCb;

@@ -45,7 +45,7 @@ With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts 
 ## Buttons work, but the DualSense does not vibrate
 
 1. In [BlueRetro's web config](https://blueretro.io), select the PS2 output used by the adapter. Set **Mode** to **GamePad** and **Accessories** to **Rumble**, then save. The default **None** setting disables vibration.
-2. Update the PC-side ESP32 board with the firmware from the same cAIntroller release. Close `start.cmd`, then run `.\caIntroller.exe update` in the download folder.
+2. Update the PC-side ESP32 board with the firmware from the same cAIntroller release. Close `start.cmd`, then run `.\caintroller.exe update` in the download folder.
 3. Test with a PS2 game that supports DualShock 2 vibration. The small motor is binary; the large motor is variable.
 
 The PC-side board must be running firmware version 6 or newer for rumble forwarding.
