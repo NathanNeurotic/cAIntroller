@@ -170,14 +170,25 @@ static class Program
                 {
                     string l;
                     lock (sendLock) p.Write("?\n");
-                    l = p.ReadLine().Trim();
-                    if (l.StartsWith("S ")) { if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2)); link = l.Substring(2); Thread.Sleep(200); }
-                    else if (l.Length == 5 && l[0] == 'F')
+                    // Drain asynchronous rumble events before the status reply. Rumble can change
+                    // faster than the 200 ms status poll, so reading only one line would queue it.
+                    while (true)
                     {
-                        try { LocalPads.SetRumble(Convert.ToByte(l.Substring(1, 2), 16), Convert.ToByte(l.Substring(3, 2), 16)); }
-                        catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
+                        l = p.ReadLine().Trim();
+                        if (l.StartsWith("S "))
+                        {
+                            if (l.Substring(2) != link) Log("bluetooth: " + l.Substring(2));
+                            link = l.Substring(2);
+                            break;
+                        }
+                        if (l.Length == 5 && l[0] == 'F')
+                        {
+                            try { LocalPads.SetRumble(Convert.ToByte(l.Substring(1, 2), 16), Convert.ToByte(l.Substring(3, 2), 16)); }
+                            catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
+                        }
+                        else if (l.Length > 0) Log("board: " + l);
                     }
-                    else if (l.Length > 0) Log("board: " + l);
+                    Thread.Sleep(200);
                 }
             }
             catch (Exception e)
@@ -488,7 +499,16 @@ static class LocalPads
                         report[report.Length - 2] = (byte)(crc >> 16);
                         report[report.Length - 1] = (byte)(crc >> 24);
                         ok = HidD_SetOutputReport(p.OutputHandle, report, (uint)report.Length);
-                        if (!ok) error = Marshal.GetLastWin32Error();
+                        if (!ok)
+                        {
+                            error = Marshal.GetLastWin32Error();
+                            // Some Windows Bluetooth HID stacks reject the acknowledged path.
+                            // Fall back to WriteFile, while keeping the acknowledged path primary.
+                            uint written;
+                            ok = WriteFile(p.OutputHandle, report, (uint)report.Length, out written, IntPtr.Zero)
+                                && written == (uint)report.Length;
+                            if (!ok) error = Marshal.GetLastWin32Error();
+                        }
                     }
                 }
                 catch (Exception e)
@@ -553,7 +573,7 @@ static class LocalPads
                     };
                     if (!canWrite && !ReferenceEquals(output, h)) try { output.Dispose(); } catch { }
                     lock (sony) sony[id] = p;
-                    log(p.Name + " found");
+                    log(p.Name + (canWrite ? " found" : " found (input only; rumble output unavailable)"));
                     string key = id;
                     new Thread(() => ReadSony(key, p, h, usb)) { IsBackground = true }.Start();
                 }
