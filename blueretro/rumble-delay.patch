@@ -1,0 +1,68 @@
+diff --git a/main/bluetooth/host.c b/main/bluetooth/host.c
+index 2e81290..5cfd47b 100644
+--- a/main/bluetooth/host.c
++++ b/main/bluetooth/host.c
+@@ -35,7 +35,10 @@
+ 
+ #define BT_TX 0
+ #define BT_RX 1
+-#define BT_FB_TASK_DELAY_CNT 30
++/* Changed by cAIntroller: look for feedback every 10 ms instead of every 100 ms */
++#define BT_FB_TASK_PERIOD_MS 10
++#define BT_FB_TASK_DELAY_CNT 300 /* 10ms * 300 = 3sec */
++#define BT_FB_TASK_REPEAT_CNT 9 /* 100ms, counting the loop that sends */
+ 
+ enum {
+     /* BT CTRL flags */
+@@ -216,7 +219,8 @@ static void bt_fb_task(void *param) {
+     static bool rumble_on = false;
+     uint32_t *fb_len;
+     struct raw_fb *fb_data = NULL;
+-    uint32_t delay_cnt = BT_FB_TASK_DELAY_CNT; /* 100ms * 30 = 3sec */
++    static uint8_t last_rumble[WIRED_MAX_DEV][sizeof(fb_data->data)] = {0};
++    uint32_t delay_cnt = BT_FB_TASK_DELAY_CNT;
+ 
+     while(1) {
+         /* Look for rumble/led feedback data */
+@@ -248,7 +252,19 @@ static void bt_fb_task(void *param) {
+                     if (bt_data) {
+                         rumble_en = true;
+                         rumble_on = (bool)adapter_bridge_fb(fb_data, bt_data);
+-                        delay_cnt = 0;
++                        /* Changed by cAIntroller: send a change now. Consoles repeat the same rumble on every
++                         * poll, so send those every 100 ms as before to keep the link free. */
++                        uint8_t *last = last_rumble[fb_data->header.wired_id];
++                        if (fb_data->header.type != FB_TYPE_RUMBLE
++                                || memcmp(last, fb_data->data, sizeof(fb_data->data))) {
++                            delay_cnt = 0;
++                        }
++                        else if (delay_cnt > BT_FB_TASK_REPEAT_CNT) {
++                            delay_cnt = BT_FB_TASK_REPEAT_CNT;
++                        }
++                        if (fb_data->header.type == FB_TYPE_RUMBLE) {
++                            memcpy(last, fb_data->data, sizeof(fb_data->data));
++                        }
+                     }
+                     break;
+                 case FB_TYPE_GAME_ID:
+@@ -268,7 +284,7 @@ static void bt_fb_task(void *param) {
+         }
+ 
+         /* TX Feedback every 100 ms if rumble on, every 3 sec otherwise */
+-        if (delay_cnt-- == 0 || rumble_on) {
++        if (delay_cnt-- == 0) {
+             for (uint32_t i = 0; i < BT_MAX_DEV; i++) {
+                 struct bt_dev *device = &bt_dev[i];
+ 
+@@ -278,9 +294,9 @@ static void bt_fb_task(void *param) {
+                     bt_hid_feedback(device, bt_data->base.output);
+                 }
+             }
+-            delay_cnt = BT_FB_TASK_DELAY_CNT;
++            delay_cnt = rumble_on ? BT_FB_TASK_REPEAT_CNT : BT_FB_TASK_DELAY_CNT;
+         }
+-        vTaskDelay(100 / portTICK_PERIOD_MS);
++        vTaskDelay(BT_FB_TASK_PERIOD_MS / portTICK_PERIOD_MS);
+     }
+ }
+ 

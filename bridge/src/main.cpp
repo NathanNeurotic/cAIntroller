@@ -5,7 +5,7 @@
 #include <NimBLEHIDDevice.h>
 #include <Update.h>
 
-static const char kVersion[] = "7";
+static const char kVersion[] = "8";
 
 static const uint8_t kMap[] = {
     0x05,0x01, 0x09,0x05, 0xA1,0x01, 0x85,0x01,
@@ -71,6 +71,9 @@ struct ServerCb : NimBLEServerCallbacks {
         Serial.printf("I paired encrypted=%d bonded=%d\n", i.isEncrypted(), i.isBonded());
         // BlueRetro stays connected after a failed pairing and does nothing more, so start over.
         if (!i.isEncrypted()) dropLink = true;
+    }
+    void onConnParamsUpdate(NimBLEConnInfo &i) override {
+        Serial.printf("I link interval %u us\n", i.getConnInterval() * 1250u);
     }
 } serverCb;
 
@@ -138,6 +141,15 @@ static void enableRumble() {
     static const uint8_t first[2] = {0, 0};
     int rc = ble_gattc_write_flat(linkHandle, kOutputSelect, first, 2, accessorySelected, nullptr);
     if (rc) accessoryDone(rc);
+}
+
+// BlueRetro allows 7.5 to 15 ms between transfers. Ask for 7.5, so buttons and rumble wait less.
+// If it says no, the link stays as it was.
+static void askFasterLink() {
+    NimBLEServer *server = NimBLEDevice::getServer();
+    uint16_t interval = server->getPeerInfoByHandle(linkHandle).getConnInterval();
+    Serial.printf("I link interval %u us\n", interval * 1250u);
+    if (interval > 6) server->updateConnParams(linkHandle, 6, 6, 0, 300);
 }
 
 static int hexDigit(char c) {
@@ -260,6 +272,7 @@ void setup() {
 void loop() {
     static char line[64];
     static int n = 0;
+    static uint32_t sentAt = 0;
     while (Serial.available()) {
         char c = Serial.read();
         if (c == '\n' || c == '\r') { line[n] = 0; if (n) handleLine(line, n); n = 0; }
@@ -275,11 +288,17 @@ void loop() {
             send(input, kNeutral);
             memcpy(sent, kNeutral, 7);
             subscribedAt = millis() - 900;
-            if (--neutralLeft == 0) Serial.println("S CONNECTED");
+            if (--neutralLeft == 0) {
+                Serial.println("S CONNECTED");
+                askFasterLink();
+            }
         }
-    } else if (subscribed && memcmp(want, sent, 7)) {
-        if (send(input, want)) memcpy(sent, want, 7);
-        delay(8);
+    } else if (subscribed && memcmp(want, sent, 7) && millis() - sentAt >= 8) {
+        // No faster than the link, or old reports would queue up in front of new ones.
+        if (send(input, want)) {
+            memcpy(sent, want, 7);
+            sentAt = millis();
+        }
     }
     // Start over if pairing fails or stalls.
     if (connected && !subscribed && (dropLink || millis() - linkAt > 10000)) {

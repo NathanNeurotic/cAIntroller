@@ -69,8 +69,11 @@ static class Program
     static volatile string link = "NO BOARD";
     static SerialPort port;
 
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+
     static int Serve(string name)
     {
+        timeBeginPeriod(1);  // without this, Windows rounds every short wait up to about 16 ms
         new Thread(() => BoardLoop(name)) { IsBackground = true }.Start();
         LocalPads.Start(Log);
         new Thread(Pump) { IsBackground = true }.Start();
@@ -186,13 +189,13 @@ static class Program
                         {
                             byte low = Convert.ToByte(l.Substring(1, 2), 16);
                             byte high = Convert.ToByte(l.Substring(3, 2), 16);
+                            LocalPads.SetRumble(low, high);  // before the log, which can be slow
                             if (low != lastRumbleLow || high != lastRumbleHigh)
                             {
                                 Log("PS2 rumble request: large=" + low + "/255, small=" + high + "/255");
                                 lastRumbleLow = low;
                                 lastRumbleHigh = high;
                             }
-                            LocalPads.SetRumble(low, high);
                         }
                         catch (Exception x) { Log("rumble: " + x.GetBaseException().Message); }
                     }
@@ -265,14 +268,21 @@ static class Program
             try { port.Write("?\n"); } catch (Exception) { }  // BoardLoop notices a lost board
         }
     }
+    static readonly AutoResetEvent input = new AutoResetEvent(false);
+    // The person's controller changed, so Pump should look at it now.
+    public static void InputChanged() { input.Set(); }
     // Sends every change at once, and repeats the state so the board knows the PC is alive.
     static void Pump()
     {
         while (true)
         {
-            Thread.Sleep(8);
+            input.WaitOne(20);
             if (sinceAsk.ElapsedMilliseconds > 200) AskStatus();
-            if (port != null && (sinceSend.ElapsedMilliseconds > 100 || !Merged().SequenceEqual(lastSent))) Notify();
+            if (port == null || (sinceSend.ElapsedMilliseconds <= 100 && Merged().SequenceEqual(lastSent))) continue;
+            // Some controllers report faster than the serial port can carry, which would build up a delay.
+            int early = 4 - (int)sinceSend.ElapsedMilliseconds;
+            if (early > 0) Thread.Sleep(early);
+            Notify();
         }
     }
     static void Neutral()
@@ -461,7 +471,7 @@ static class LocalPads
             for (uint i = 0; i < 4; i++)
             {
                 // Empty slots are slow to query, so check them about once a second.
-                if (xbox[i] == null && tick % 128 != 0) continue;
+                if (xbox[i] == null && tick % 256 != 0) continue;
                 XState x;
                 if (XInputGetState(i, out x) != 0) { if (xbox[i] != null) log("Xbox pad gone"); xbox[i] = null; continue; }
                 if (xbox[i] == null) log("Xbox pad " + (i + 1) + " found");
@@ -479,10 +489,13 @@ static class LocalPads
                 if ((w & 0x0010) != 0) b |= 1 << 11;
                 if ((w & 0x0040) != 0) b |= 1 << 13;
                 if ((w & 0x0080) != 0) b |= 1 << 14;
-                xbox[i] = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
+                var now = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
                     Program.DirsToHat(d), (byte)b, (byte)(b >> 8) };
+                bool changed = xbox[i] == null || !now.SequenceEqual(xbox[i]);
+                xbox[i] = now;
+                if (changed) Program.InputChanged();
             }
-            tick++; Thread.Sleep(8);
+            tick++; Thread.Sleep(4);
         }
     }
 
@@ -794,7 +807,10 @@ static class LocalPads
                     if ((c & 0x20) != 0) b |= 1 << 11;
                     if ((c & 0x40) != 0) b |= 1 << 13;
                     if ((c & 0x80) != 0) b |= 1 << 14;
-                    p.State = new byte[] { r[st], r[st + 1], r[st + 2], r[st + 3], (byte)hats[a & 15], (byte)b, (byte)(b >> 8) };
+                    var now = new byte[] { r[st], r[st + 1], r[st + 2], r[st + 3], (byte)hats[a & 15], (byte)b, (byte)(b >> 8) };
+                    bool changed = p.State == null || !now.SequenceEqual(p.State);
+                    p.State = now;
+                    if (changed) Program.InputChanged();
                 }
             }
         }
