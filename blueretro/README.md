@@ -1,6 +1,6 @@
 # BlueRetro for cAIntroller
 
-[BlueRetro](https://github.com/darthcloud/BlueRetro) by Jacques Gagnon is archived, so bugs are no longer fixed there. This folder holds our fix for one that affects cAIntroller.
+[BlueRetro](https://github.com/darthcloud/BlueRetro) by Jacques Gagnon is archived, so bugs are no longer fixed there. This folder holds two patches for cAIntroller: a fix for one of those bugs, and a change to how often BlueRetro checks for rumble.
 
 **The bug:** BlueRetro marks a device that is still connecting as connection 0, but 0 is also a real connection. If another Bluetooth device nearby is in pairing mode, BlueRetro can mix it up with the connected controller. Pairing then fails and BlueRetro stops looking until it restarts.
 
