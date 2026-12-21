@@ -43,7 +43,7 @@ jobs:
           path: out
           if-no-files-found: error
 
-  # BlueRetro for the console side: v25.04 with our fix. See blueretro/README.md.
+  # BlueRetro for the console side: v25.04 with cAIntroller patches. See blueretro/README.md.
   blueretro:
     runs-on: ubuntu-24.04
     container: ghcr.io/darthcloud/idf-blueretro:v5.5.0_2024-12-02@sha256:5ed5f74fc353e68cc99cab20b9100547aaf1f9cf387185d25c483338a049f1c8
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Get BlueRetro v25.04 and apply the fix
+      - name: Get BlueRetro v25.04 and apply the patches
         run: |
           git clone -q https://github.com/darthcloud/BlueRetro.git src
           cd src

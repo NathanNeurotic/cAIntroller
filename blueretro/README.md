@@ -1,4 +1,4 @@
-# BlueRetro with the connection fix
+# BlueRetro for cAIntroller
 
 [BlueRetro](https://github.com/darthcloud/BlueRetro) by Jacques Gagnon is archived, so bugs are no longer fixed there. This folder holds our fix for one that affects cAIntroller.
 
@@ -6,6 +6,8 @@
 
 **The fix:** [connection-mixup.patch](connection-mixup.patch) uses a number that can never be a real connection.
 
-GitHub builds it from BlueRetro v25.04 plus this patch, with the BlueRetro project's own build tools. See the `blueretro` job in [release.yml](../.github/workflows/release.yml).
+**Feedback timing:** [feedback-20ms.patch](feedback-20ms.patch) checks the feedback queue every 20 ms instead of 100 ms. The idle retransmission interval remains approximately 3 seconds. Active rumble can cause more frequent retransmissions.
 
-BlueRetro and this patch are under the [Apache License 2.0](LICENSE). This is not an official BlueRetro release.
+GitHub builds BlueRetro v25.04 with both patches, with the BlueRetro project's own build tools. See the `blueretro` job in [release.yml](../.github/workflows/release.yml). The connection patch is applied first. The same patches are included in the firmware package.
+
+BlueRetro and these patches are under the [Apache License 2.0](LICENSE). This is not an official BlueRetro release.
