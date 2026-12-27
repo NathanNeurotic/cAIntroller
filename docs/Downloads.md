@@ -6,7 +6,7 @@ Every merge to `main` builds cAIntroller from source on GitHub and replaces thes
 >
 > **[Download cAIntroller-setup.exe (Windows Installer)](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-setup.exe)**
 >
-> Installs to `%LocalAppData%\cAIntroller` (no admin prompt), adds `caintroller` to your `PATH`, creates a Start Menu shortcut, and registers cleanly in Windows Installed Apps.
+> Installs to `%LocalAppData%\cAIntroller` (no admin prompt), adds `caintroller` to your `PATH`, creates a Start Menu shortcut, registers cleanly in Windows Installed Apps, and supports one-click self-updates from the app or `caintroller self-update`.
 
 Prefer a portable folder without installing? **[Download cAIntroller-windows.zip](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-windows.zip)**.
 

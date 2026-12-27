@@ -8,8 +8,14 @@ using System.IO;
 using System.IO.Pipes;
 using System.IO.Ports;
 using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -135,6 +141,271 @@ public static class StartupRegistry
                 if (k != null) k.DeleteValue(valueName, false);
             }
         }
+    }
+}
+
+public static class ProcessLauncher
+{
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO
+    {
+        public int cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateProcessW(
+        string lpApplicationName,
+        string lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CloseHandle(IntPtr hObject);
+
+    public static void LaunchDetachedNoInherit(string exePath, string[] args)
+    {
+        string argStr = args != null && args.Length > 0 ? " " + string.Join(" ", args) : "";
+        string cmdLine = "\"" + exePath + "\"" + argStr;
+        var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)) };
+        PROCESS_INFORMATION pi;
+        if (!CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi))
+            throw new Exception("failed to launch " + Path.GetFileName(exePath) + " (win32 error " + Marshal.GetLastWin32Error() + ")");
+        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+    }
+}
+
+public class ReleaseInfo
+{
+    public string Name;
+    public string Body;
+    public string HtmlUrl;
+    public int BuildNumber;
+    public string SetupUrl;
+    public string SetupSha256Url;
+    public bool FirmwareChanged;
+}
+
+public static class AppUpdater
+{
+    public const string DefaultReleaseApiUrl = "https://api.github.com/repos/NathanNeurotic/cAIntroller/releases/tags/rolling";
+
+    [DataContract]
+    class GitHubReleaseDto
+    {
+        [DataMember(Name = "name")] public string Name = null;
+        [DataMember(Name = "body")] public string Body = null;
+        [DataMember(Name = "html_url")] public string HtmlUrl = null;
+        [DataMember(Name = "assets")] public GitHubAssetDto[] Assets = null;
+    }
+
+    [DataContract]
+    class GitHubAssetDto
+    {
+        [DataMember(Name = "name")] public string Name = null;
+        [DataMember(Name = "browser_download_url")] public string BrowserDownloadUrl = null;
+    }
+
+    public static string GetReleaseApiUrl()
+    {
+        string env = Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL");
+        return string.IsNullOrWhiteSpace(env) ? DefaultReleaseApiUrl : env.Trim();
+    }
+
+    static bool AllowLoopbackHttp()
+    {
+        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL"));
+    }
+
+    public static int ParseBuildNumber(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        var m = Regex.Match(text, @"\bbuild\s+(\d+)\b", RegexOptions.IgnoreCase);
+        int n;
+        return m.Success && int.TryParse(m.Groups[1].Value, out n) && n > 0 ? n : 0;
+    }
+
+    public static bool IsUpdateAvailable(string localVersion, int remoteBuild, bool force = false)
+    {
+        if (remoteBuild <= 0) return false;
+        if (force) return true;
+        int localBuild = ParseBuildNumber(localVersion);
+        if (localBuild <= 0) return false;
+        return remoteBuild > localBuild;
+    }
+
+    public static bool IsInstalledCopy(string dir = null)
+    {
+        string target = string.IsNullOrWhiteSpace(dir) ? AppMeta.InstallDir() : dir;
+        try { return Directory.Exists(target) && Directory.GetFiles(target, "unins*.exe").Length > 0; }
+        catch { return false; }
+    }
+
+    public static bool IsAllowedDownloadUrl(string url, bool allowLoopbackHttp)
+    {
+        Uri uri;
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
+        if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return true;
+        if (allowLoopbackHttp && uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && uri.IsLoopback) return true;
+        return false;
+    }
+
+    public static ReleaseInfo ParseReleaseJson(string json, bool allowLoopbackHttp = false)
+    {
+        if (string.IsNullOrWhiteSpace(json)) throw new Exception("empty release metadata");
+        GitHubReleaseDto dto;
+        var ser = new DataContractJsonSerializer(typeof(GitHubReleaseDto));
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
+            dto = ser.ReadObject(ms) as GitHubReleaseDto;
+        if (dto == null) throw new Exception("could not parse release metadata");
+
+        var info = new ReleaseInfo
+        {
+            Name = dto.Name ?? "",
+            Body = dto.Body ?? "",
+            HtmlUrl = IsAllowedDownloadUrl(dto.HtmlUrl, allowLoopbackHttp) ? dto.HtmlUrl : "https://github.com/NathanNeurotic/cAIntroller/releases/latest",
+            BuildNumber = ParseBuildNumber(dto.Name),
+            FirmwareChanged = !string.IsNullOrEmpty(dto.Body)
+                && dto.Body.IndexOf("The board firmware changed", StringComparison.OrdinalIgnoreCase) >= 0
+        };
+        if (dto.Assets != null)
+        {
+            foreach (var a in dto.Assets)
+            {
+                if (a == null || string.IsNullOrEmpty(a.Name)) continue;
+                if (a.Name.Equals("cAIntroller-setup.exe", StringComparison.OrdinalIgnoreCase)
+                    && IsAllowedDownloadUrl(a.BrowserDownloadUrl, allowLoopbackHttp))
+                    info.SetupUrl = a.BrowserDownloadUrl;
+                else if (a.Name.Equals("cAIntroller-setup.exe.sha256", StringComparison.OrdinalIgnoreCase)
+                    && IsAllowedDownloadUrl(a.BrowserDownloadUrl, allowLoopbackHttp))
+                    info.SetupSha256Url = a.BrowserDownloadUrl;
+            }
+        }
+        return info;
+    }
+
+    public static string ParseExpectedSha256(string sha256Text, string expectedFileName = "cAIntroller-setup.exe")
+    {
+        if (string.IsNullOrWhiteSpace(sha256Text)) throw new Exception("empty SHA-256 checksum file");
+        string firstLine = sha256Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        var parts = firstLine.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || !Regex.IsMatch(parts[0], "^[0-9a-fA-F]{64}$"))
+            throw new Exception("invalid SHA-256 checksum format");
+        if (parts.Length >= 2 && !string.IsNullOrEmpty(expectedFileName))
+        {
+            string fileToken = parts[1].TrimStart('*');
+            if (!fileToken.Equals(expectedFileName, StringComparison.OrdinalIgnoreCase))
+                throw new Exception("checksum filename mismatch: " + fileToken);
+        }
+        return parts[0].ToLowerInvariant();
+    }
+
+    public static string ComputeFileSha256(string path)
+    {
+        using (var sha = SHA256.Create())
+        using (var fs = File.OpenRead(path))
+            return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+    }
+
+    static HttpWebRequest CreateRequest(string url, int timeoutMs, string accept)
+    {
+        ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "GET";
+        req.Timeout = timeoutMs;
+        req.ReadWriteTimeout = timeoutMs;
+        req.UserAgent = "cAIntroller/" + AppMeta.Version();
+        if (!string.IsNullOrEmpty(accept)) req.Accept = accept;
+        return req;
+    }
+
+    static string DownloadString(string url, int timeoutMs, string accept)
+    {
+        var req = CreateRequest(url, timeoutMs, accept);
+        using (var resp = (HttpWebResponse)req.GetResponse())
+        using (var stream = resp.GetResponseStream())
+        using (var rd = new StreamReader(stream, Encoding.UTF8))
+            return rd.ReadToEnd();
+    }
+
+    public static ReleaseInfo FetchLatestRelease(int timeoutMs = 8000)
+    {
+        bool allowLoopback = AllowLoopbackHttp();
+        string url = GetReleaseApiUrl();
+        if (!IsAllowedDownloadUrl(url, allowLoopback))
+            throw new Exception("disallowed update URL: " + url);
+        string json = DownloadString(url, timeoutMs, "application/vnd.github+json");
+        return ParseReleaseJson(json, allowLoopback);
+    }
+
+    public static string DownloadAndVerifyInstaller(ReleaseInfo info, Action<string> progress = null)
+    {
+        if (info == null) throw new Exception("missing release info");
+        bool allowLoopback = AllowLoopbackHttp();
+        if (!IsAllowedDownloadUrl(info.SetupUrl, allowLoopback) || !IsAllowedDownloadUrl(info.SetupSha256Url, allowLoopback))
+            throw new Exception("release does not provide a valid installer and SHA-256 checksum");
+
+        Action<string> emit = progress ?? (s => { });
+        emit("Downloading SHA-256 checksum...");
+        string shaText = DownloadString(info.SetupSha256Url, 15000, null);
+        string expectedHash = ParseExpectedSha256(shaText, "cAIntroller-setup.exe");
+
+        string tempExe = Path.Combine(Path.GetTempPath(), "cAIntroller-setup-" + Guid.NewGuid().ToString("N") + ".exe");
+        try
+        {
+            emit("Downloading cAIntroller-setup.exe...");
+            var req = CreateRequest(info.SetupUrl, 60000, null);
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var src = resp.GetResponseStream())
+            using (var dst = File.Create(tempExe))
+            {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = src.Read(buf, 0, buf.Length)) > 0) dst.Write(buf, 0, n);
+            }
+
+            emit("Verifying SHA-256 checksum...");
+            string actualHash = ComputeFileSha256(tempExe);
+            if (!actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                throw new Exception("SHA-256 verification failed (expected " + expectedHash + ", got " + actualHash + ")");
+
+            return tempExe;
+        }
+        catch
+        {
+            try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+            throw;
+        }
+    }
+
+    public static void LaunchInstallerDetached(string installerPath, bool relaunchGui, bool startInTray)
+    {
+        var args = new List<string> { "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES" };
+        if (relaunchGui)
+        {
+            args.Add("/RELAUNCH");
+            if (startInTray) args.Add("/TRAY");
+        }
+        ProcessLauncher.LaunchDetachedNoInherit(installerPath, args.ToArray());
     }
 }
 

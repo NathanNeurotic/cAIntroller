@@ -46,6 +46,14 @@ Next: [give it to your agent](Using-with-agents.md).
 
 ## Updating
 
-Run the newest [cAIntroller-setup.exe](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-setup.exe) — it stops the running copy and upgrades in place. For the portable zip, quit cAIntroller, download the zip again, and replace the old files. `caintroller version` shows which build you have.
+cAIntroller checks GitHub automatically on startup and turns the **Check for Updates** button into **Update to build N** when a newer build is ready. Clicking it downloads `cAIntroller-setup.exe`, verifies its SHA-256 checksum, upgrades in place, and relaunches cAIntroller.
+
+From a terminal, you can also run:
+
+```powershell
+caintroller self-update
+```
+
+(Pass `--check` to only check without installing.) For the portable zip, quit cAIntroller, download the zip again, and replace the old files. `caintroller version` shows which build you have.
 
 The board only needs new firmware when the release notes say so.

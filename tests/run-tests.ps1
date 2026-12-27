@@ -17,6 +17,7 @@ try {
         "/r:System.dll",
         "/r:System.Core.dll",
         "/r:System.Drawing.dll",
+        "/r:System.Runtime.Serialization.dll",
         "/r:System.Windows.Forms.dll"
     )
 

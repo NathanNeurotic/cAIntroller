@@ -77,6 +77,7 @@ sealed class MainForm : Form
     Button rumbleTestBtn;
     Button rumbleOnBtn;
     Button updateBoardBtn;
+    Button checkUpdateBtn;
     Button openFolderBtn;
     CheckBox closeToTrayChk;
     CheckBox minimizeToTrayChk;
@@ -88,13 +89,16 @@ sealed class MainForm : Form
 
     NotifyIcon trayIcon;
     ToolStripMenuItem trayStatusItem;
+    ToolStripMenuItem trayUpdateItem;
     System.Windows.Forms.Timer uiTimer;
 
+    ReleaseInfo availableUpdate;
     bool trayAvailable;
     bool allowVisible;
     bool allowClose;
     bool updatingControls;
     bool busyAction;
+    volatile bool checkingUpdates;
     volatile bool flashingFirmware;
     volatile bool stateDirty = true;
 
@@ -131,6 +135,7 @@ sealed class MainForm : Form
         if (!IsHandleCreated) CreateHandle();
         bridge.Start(initialPort);
         RefreshStatusUi();
+        CheckForUpdatesAsync(userInitiated: false);
     }
 
     static Icon LoadAppIcon()
@@ -204,6 +209,9 @@ sealed class MainForm : Form
         updateBoardBtn = new Button { Text = "Update Board...", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
         updateBoardBtn.Click += (s, e) => StartBoardUpdate();
 
+        checkUpdateBtn = new Button { Text = "Check for Updates", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
+        checkUpdateBtn.Click += (s, e) => OnUpdateButtonClick();
+
         openFolderBtn = new Button { Text = "Open Folder", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
         openFolderBtn.Click += (s, e) =>
         {
@@ -214,6 +222,7 @@ sealed class MainForm : Form
         actionsRow.Controls.Add(rumbleTestBtn);
         actionsRow.Controls.Add(rumbleOnBtn);
         actionsRow.Controls.Add(updateBoardBtn);
+        actionsRow.Controls.Add(checkUpdateBtn);
         actionsRow.Controls.Add(openFolderBtn);
         root.Controls.Add(actionsRow, 0, 1);
 
@@ -296,12 +305,14 @@ sealed class MainForm : Form
                 Font = new Font(menu.Font, FontStyle.Bold)
             };
             var rumbleItem = new ToolStripMenuItem("Rumble Test", null, (s, e) => RunAsyncAction("Rumble Test", () => bridge.RunRumbleTest()));
+            trayUpdateItem = new ToolStripMenuItem("Check for Updates", null, (s, e) => OnUpdateButtonClick());
             var quitItem = new ToolStripMenuItem("Quit", null, (s, e) => QuitCleanly());
 
             menu.Items.Add(trayStatusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(openItem);
             menu.Items.Add(rumbleItem);
+            menu.Items.Add(trayUpdateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(quitItem);
 
@@ -496,11 +507,149 @@ sealed class MainForm : Form
         }) { IsBackground = true }.Start();
     }
 
+    void OnUpdateButtonClick()
+    {
+        if (busyAction || checkingUpdates) return;
+        if (availableUpdate != null)
+        {
+            ApplyUpdate(availableUpdate);
+            return;
+        }
+        CheckForUpdatesAsync(userInitiated: true);
+    }
+
+    void CheckForUpdatesAsync(bool userInitiated)
+    {
+        if (checkingUpdates) return;
+        checkingUpdates = true;
+        InvokeSafe(SetActionButtonsEnabled);
+        if (userInitiated) EnqueueLocalLog("Checking for updates...");
+
+        new Thread(() =>
+        {
+            ReleaseInfo info = null;
+            string error = null;
+            try { info = AppUpdater.FetchLatestRelease(8000); }
+            catch (Exception ex) { error = ex.GetBaseException().Message; }
+
+            InvokeSafe(() =>
+            {
+                checkingUpdates = false;
+                if (error != null)
+                {
+                    if (userInitiated) EnqueueLocalLog("Update check failed: " + error);
+                    SetActionButtonsEnabled();
+                    return;
+                }
+
+                string current = AppMeta.Version();
+                int localBuild = AppUpdater.ParseBuildNumber(current);
+                if (AppUpdater.IsUpdateAvailable(current, info.BuildNumber, force: false))
+                {
+                    availableUpdate = info;
+                    checkUpdateBtn.Text = "Update to build " + info.BuildNumber;
+                    checkUpdateBtn.Font = new Font(Font, FontStyle.Bold);
+                    if (trayUpdateItem != null) trayUpdateItem.Text = "Update to build " + info.BuildNumber + "...";
+                    EnqueueLocalLog("Update available: " + info.Name + " (current: " + current + ")");
+                    if (info.FirmwareChanged)
+                        EnqueueLocalLog("Note: board firmware also changed in this build; click Update Board after updating.");
+
+                    if (!userInitiated && !Visible && trayIcon != null)
+                    {
+                        try
+                        {
+                            trayIcon.ShowBalloonTip(
+                                4000,
+                                "cAIntroller update available",
+                                info.Name + " is ready. Open cAIntroller to update.",
+                                ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                    else if (userInitiated)
+                    {
+                        var r = MessageBox.Show(
+                            this,
+                            info.Name + " is available (current: " + current + ").\n\nDownload and install it now?",
+                            "Update Available",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Information);
+                        if (r == DialogResult.Yes) ApplyUpdate(info);
+                    }
+                }
+                else if (userInitiated)
+                {
+                    if (localBuild <= 0 && info.BuildNumber > 0)
+                        EnqueueLocalLog("Running local build (" + current + "); latest release is " + info.Name + ".");
+                    else
+                        EnqueueLocalLog("cAIntroller is up to date (" + current + ").");
+                }
+                SetActionButtonsEnabled();
+            });
+        }) { IsBackground = true }.Start();
+    }
+
+    void ApplyUpdate(ReleaseInfo info)
+    {
+        if (busyAction || info == null) return;
+        if (flashingFirmware)
+        {
+            MessageBox.Show(this, "Wait for the board firmware update to finish first.", "Update in Progress", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (string.IsNullOrEmpty(info.SetupUrl) || string.IsNullOrEmpty(info.SetupSha256Url))
+        {
+            EnqueueLocalLog("Release " + info.Name + " does not include cAIntroller-setup.exe; opening releases page.");
+            try { Process.Start(info.HtmlUrl); } catch { }
+            return;
+        }
+        if (!AppUpdater.IsInstalledCopy())
+        {
+            var r = MessageBox.Show(
+                this,
+                "You are running a portable copy of cAIntroller.\n\nClick Yes to download and install " + info.Name + " using cAIntroller-setup.exe, or No to open the GitHub release page.",
+                "Update cAIntroller",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+            if (r == DialogResult.Cancel) return;
+            if (r == DialogResult.No)
+            {
+                try { Process.Start(info.HtmlUrl); } catch { }
+                return;
+            }
+        }
+
+        bool wasHidden = !Visible;
+        busyAction = true;
+        SetActionButtonsEnabled();
+        EnqueueLocalLog("Updating to " + info.Name + "...");
+
+        new Thread(() =>
+        {
+            try
+            {
+                string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, msg => EnqueueLocalLog("update: " + msg));
+                EnqueueLocalLog("Launching installer for " + info.Name + "...");
+                AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: true, startInTray: wasHidden);
+            }
+            catch (Exception ex)
+            {
+                EnqueueLocalLog("self-update ERROR: " + ex.GetBaseException().Message);
+                InvokeSafe(() =>
+                {
+                    busyAction = false;
+                    SetActionButtonsEnabled();
+                });
+            }
+        }) { IsBackground = true }.Start();
+    }
+
     void SetActionButtonsEnabled()
     {
         rumbleTestBtn.Enabled = !busyAction;
         rumbleOnBtn.Enabled = !busyAction && bridge.Link == "CONNECTED";
         updateBoardBtn.Enabled = !busyAction;
+        checkUpdateBtn.Enabled = !busyAction && !checkingUpdates;
         portCombo.Enabled = !busyAction;
         refreshPortsBtn.Enabled = !busyAction;
     }

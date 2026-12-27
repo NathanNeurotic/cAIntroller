@@ -30,7 +30,8 @@ try {
         "/r:$fw\System.Threading.Tasks.dll",
         "/r:System.dll",
         "/r:System.Core.dll",
-        "/r:System.Drawing.dll"
+        "/r:System.Drawing.dll",
+        "/r:System.Runtime.Serialization.dll"
     )
     $iconArgs = if (Test-Path $ico) { @("/win32icon:$ico") } else { @() }
 

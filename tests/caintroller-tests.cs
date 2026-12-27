@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -663,6 +667,168 @@ static class TestRunner
         }
     }
 
+    class MockHttpServer : IDisposable
+    {
+        readonly TcpListener listener;
+        readonly Dictionary<string, byte[]> routes;
+        volatile bool stopped;
+        public readonly int Port;
+
+        public MockHttpServer(Dictionary<string, byte[]> routes)
+        {
+            this.routes = routes;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            new Thread(Serve) { IsBackground = true }.Start();
+        }
+
+        void Serve()
+        {
+            while (!stopped)
+            {
+                try
+                {
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true))
+                    {
+                        string reqLine = reader.ReadLine();
+                        if (string.IsNullOrEmpty(reqLine)) continue;
+                        string path = reqLine.Split(' ')[1];
+                        string h;
+                        while (!string.IsNullOrEmpty(h = reader.ReadLine())) { }
+                        byte[] body;
+                        if (routes.TryGetValue(path, out body))
+                        {
+                            byte[] hdr = Encoding.ASCII.GetBytes(
+                                "HTTP/1.1 200 OK\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+                            stream.Write(hdr, 0, hdr.Length);
+                            stream.Write(body, 0, body.Length);
+                        }
+                        else
+                        {
+                            byte[] hdr = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            stream.Write(hdr, 0, hdr.Length);
+                        }
+                    }
+                }
+                catch { if (stopped) break; }
+            }
+        }
+
+        public void Dispose()
+        {
+            stopped = true;
+            try { listener.Stop(); } catch { }
+        }
+    }
+
+    static void TestParseBuildNumberAndUpdateComparison()
+    {
+        AssertEqual(31, AppUpdater.ParseBuildNumber("build 31 (abc1234)"), "parse build 31");
+        AssertEqual(42, AppUpdater.ParseBuildNumber("cAIntroller rolling, build 42"), "parse rolling build 42");
+        AssertEqual(0, AppUpdater.ParseBuildNumber("local build"), "local build is 0");
+        AssertEqual(0, AppUpdater.ParseBuildNumber(""), "empty is 0");
+
+        AssertEqual(true, AppUpdater.IsUpdateAvailable("build 31 (abc)", 32, false), "32 > 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("build 31 (abc)", 31, false), "31 == 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("build 31 (abc)", 30, false), "30 < 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("local build", 99, false), "local build skipped without force");
+        AssertEqual(true, AppUpdater.IsUpdateAvailable("local build", 99, true), "local build updated with force");
+    }
+
+    static void TestParseReleaseJsonAndSha256()
+    {
+        string json = "{\"name\":\"cAIntroller rolling, build 44\",\"body\":\"The board firmware changed in this build.\",\"html_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/tag/rolling\",\"assets\":["
+            + "{\"name\":\"cAIntroller-setup.exe\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe\"},"
+            + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe.sha256\"}"
+            + "]}";
+        var info = AppUpdater.ParseReleaseJson(json, allowLoopbackHttp: false);
+        AssertEqual(44, info.BuildNumber, "parsed build 44");
+        AssertEqual(true, info.FirmwareChanged, "firmware changed flag");
+        Assert(info.SetupUrl.EndsWith("cAIntroller-setup.exe"), "setup url");
+        Assert(info.SetupSha256Url.EndsWith("cAIntroller-setup.exe.sha256"), "sha256 url");
+
+        string badSchemeJson = json.Replace("https://github.com", "http://evil.example");
+        var badInfo = AppUpdater.ParseReleaseJson(badSchemeJson, allowLoopbackHttp: false);
+        AssertEqual(null, badInfo.SetupUrl, "non-https asset rejected");
+
+        string hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        AssertEqual(hex64, AppUpdater.ParseExpectedSha256(hex64.ToUpperInvariant() + "  cAIntroller-setup.exe\n", "cAIntroller-setup.exe"), "valid sha256");
+
+        bool threw = false;
+        try { AppUpdater.ParseExpectedSha256("notahash  cAIntroller-setup.exe", "cAIntroller-setup.exe"); } catch { threw = true; }
+        AssertEqual(true, threw, "rejects malformed sha256");
+
+        threw = false;
+        try { AppUpdater.ParseExpectedSha256(hex64 + "  other-file.exe", "cAIntroller-setup.exe"); } catch { threw = true; }
+        AssertEqual(true, threw, "rejects mismatched filename");
+    }
+
+    static void TestDownloadAndVerifyInstallerEndToEnd()
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("MZ-mock-installer-bytes-for-sha256-test");
+        string goodHash;
+        using (var sha = SHA256.Create())
+            goodHash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+        string badHash = new string('0', 64);
+
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        {
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            string releaseJson = "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"ok\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":["
+                + "{\"name\":\"cAIntroller-setup.exe\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe\"},"
+                + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe.sha256\"}"
+                + "]}";
+            routes["/release"] = Encoding.UTF8.GetBytes(releaseJson);
+            routes["/cAIntroller-setup.exe"] = payload;
+            routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(goodHash + "  cAIntroller-setup.exe\n");
+
+            string prev = Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL");
+            Environment.SetEnvironmentVariable("CAINTROLLER_UPDATE_URL", baseUrl + "/release");
+            try
+            {
+                var info = AppUpdater.FetchLatestRelease(3000);
+                AssertEqual(999, info.BuildNumber, "fetched build 999");
+                string downloaded = AppUpdater.DownloadAndVerifyInstaller(info, null);
+                try
+                {
+                    Assert(File.Exists(downloaded), "verified installer exists");
+                    AssertEqual(payload.Length, (int)new FileInfo(downloaded).Length, "exact payload size");
+                }
+                finally { try { File.Delete(downloaded); } catch { } }
+
+                // Mismatched hash must throw and leave no temp file behind.
+                routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(badHash + "  cAIntroller-setup.exe\n");
+                string[] before = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+                bool mismatchThrew = false;
+                try { AppUpdater.DownloadAndVerifyInstaller(info, null); } catch { mismatchThrew = true; }
+                AssertEqual(true, mismatchThrew, "mismatched sha256 throws");
+                string[] after = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+                AssertEqual(before.Length, after.Length, "temp file cleaned up after hash mismatch");
+            }
+            finally { Environment.SetEnvironmentVariable("CAINTROLLER_UPDATE_URL", prev); }
+        }
+    }
+
+    static void TestCliSelfUpdateCheckAgainstMockServer()
+    {
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        {
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            routes["/release"] = Encoding.UTF8.GetBytes(
+                "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"no firmware change\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":[]}");
+            var env = new Dictionary<string, string> { { "CAINTROLLER_UPDATE_URL", baseUrl + "/release" } };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "self-update --check", env, out so, out se);
+            AssertEqual(0, rc, "self-update --check exit 0, err=" + se);
+            Assert(so.Contains("build 999"), "prints remote build 999, got: " + so);
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -686,6 +852,10 @@ static class TestRunner
         Run("TestCliUpdatePortParsingCaseInsensitive", TestCliUpdatePortParsingCaseInsensitive);
         Run("TestCliBareLaunchDoesNotBlockRedirectedStdout", TestCliBareLaunchDoesNotBlockRedirectedStdout);
         Run("TestPipeStopCancelsWithoutKillingBridge", TestPipeStopCancelsWithoutKillingBridge);
+        Run("TestParseBuildNumberAndUpdateComparison", TestParseBuildNumberAndUpdateComparison);
+        Run("TestParseReleaseJsonAndSha256", TestParseReleaseJsonAndSha256);
+        Run("TestDownloadAndVerifyInstallerEndToEnd", TestDownloadAndVerifyInstallerEndToEnd);
+        Run("TestCliSelfUpdateCheckAgainstMockServer", TestCliSelfUpdateCheckAgainstMockServer);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

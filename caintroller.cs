@@ -2,59 +2,11 @@
 // merging in the person's own controller, and capturing the OBS window.
 // Build with build.ps1 (uses the C# compiler included with Windows).
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 
 static class Program
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct STARTUPINFO
-    {
-        public int cb;
-        public string lpReserved, lpDesktop, lpTitle;
-        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
-        public short wShowWindow, cbReserved2;
-        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct PROCESS_INFORMATION
-    {
-        public IntPtr hProcess, hThread;
-        public int dwProcessId, dwThreadId;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool CreateProcessW(
-        string lpApplicationName,
-        string lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo,
-        out PROCESS_INFORMATION lpProcessInformation);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool CloseHandle(IntPtr hObject);
-
-    static void LaunchDetachedNoInherit(string exePath, string[] args)
-    {
-        string argStr = args != null && args.Length > 0 ? " " + string.Join(" ", args) : "";
-        string cmdLine = "\"" + exePath + "\"" + argStr;
-        var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)) };
-        PROCESS_INFORMATION pi;
-        if (!CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi))
-            throw new Exception("failed to launch " + Path.GetFileName(exePath) + " (win32 error " + Marshal.GetLastWin32Error() + ")");
-        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-    }
     static string PipeName()
     {
         string v = Environment.GetEnvironmentVariable("CAINTROLLER_PIPE");
@@ -78,6 +30,7 @@ static class Program
             if (cmd == "serve") return Serve(args.Length > 1 ? args[1] : null);
             if (cmd == "version") { Console.WriteLine("cAIntroller " + AppMeta.Version()); return 0; }
             if (cmd == "update") return UpdateBoard(args.Skip(1).ToArray());
+            if (cmd == "self-update") return SelfUpdate(args.Skip(1).ToArray());
             if (cmd == "shot") return ScreenShot.CaptureObs(args.Length > 1 ? args[1] : "ps2.png");
             string resp;
             int rc = PipeClient.Send(string.Join(" ", args), PipeName(), 3000, out resp);
@@ -107,7 +60,56 @@ static class Program
             Console.Error.WriteLine("ERROR cAIntroller-gui.exe not found");
             return 1;
         }
-        LaunchDetachedNoInherit(guiExe, guiArgs);
+        ProcessLauncher.LaunchDetachedNoInherit(guiExe, guiArgs);
+        return 0;
+    }
+
+    static int SelfUpdate(string[] a)
+    {
+        bool checkOnly = a.Any(x => x.Equals("--check", StringComparison.OrdinalIgnoreCase));
+        bool force = a.Any(x => x.Equals("--force", StringComparison.OrdinalIgnoreCase));
+        string current = AppMeta.Version();
+        int localBuild = AppUpdater.ParseBuildNumber(current);
+        var info = AppUpdater.FetchLatestRelease(10000);
+        bool newer = AppUpdater.IsUpdateAvailable(current, info.BuildNumber, force);
+
+        if (checkOnly)
+        {
+            if (newer)
+            {
+                Console.WriteLine("UPDATE AVAILABLE: " + info.Name + " (current: " + current + ")");
+                if (info.FirmwareChanged)
+                    Console.WriteLine("Note: the ESP32 board firmware changed in this build. Run 'caintroller update' or click Update Board after updating.");
+            }
+            else if (localBuild <= 0 && info.BuildNumber > 0)
+            {
+                Console.WriteLine("OK running local build (" + current + "); latest release is " + info.Name);
+            }
+            else
+            {
+                Console.WriteLine("OK up to date (" + current + ")");
+            }
+            return 0;
+        }
+
+        if (!newer)
+        {
+            if (localBuild <= 0 && info.BuildNumber > 0)
+            {
+                Console.Error.WriteLine("ERROR running local build (" + current + "); pass --force to replace it with " + info.Name);
+                return 1;
+            }
+            Console.WriteLine("OK up to date (" + current + ")");
+            return 0;
+        }
+
+        string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
+        string statusResp;
+        bool wasRunning = PipeClient.Send("status", PipeName(), 500, out statusResp) == 0;
+        AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: wasRunning, startInTray: false);
+        Console.WriteLine("OK updating to " + info.Name);
+        if (info.FirmwareChanged)
+            Console.WriteLine("Note: the ESP32 board firmware changed in this build. Run 'caintroller update' or click Update Board after updating.");
         return 0;
     }
 
@@ -124,6 +126,7 @@ static class Program
         Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
         Console.WriteLine("caintroller stop                          stop cAIntroller");
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close cAIntroller first)");
+        Console.WriteLine("caintroller self-update [--check|--force] check for or install the newest app build");
         Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("caintroller rumble-test                   test the connected DualSense motors");
         Console.WriteLine("caintroller rumble-on                     turn on rumble in the BlueRetro (once)");

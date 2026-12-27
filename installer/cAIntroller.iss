@@ -47,6 +47,8 @@ Name: "{autodesktop}\cAIntroller"; Filename: "{app}\cAIntroller-gui.exe"; Workin
 
 [Run]
 Filename: "{app}\cAIntroller-gui.exe"; Description: "Launch cAIntroller"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\cAIntroller-gui.exe"; Parameters: "--tray"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchInTray
+Filename: "{app}\cAIntroller-gui.exe"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchNormal
 
 [Code]
 function NormalizePathEntry(S: string): string;
@@ -179,6 +181,31 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     AddDirToUserPath(ExpandConstant('{app}'));
+end;
+
+function HasCmdSwitch(SwitchName: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if Lowercase(ParamStr(I)) = Lowercase(SwitchName) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function ShouldRelaunchInTray(): Boolean;
+begin
+  Result := HasCmdSwitch('/RELAUNCH') and HasCmdSwitch('/TRAY');
+end;
+
+function ShouldRelaunchNormal(): Boolean;
+begin
+  Result := HasCmdSwitch('/RELAUNCH') and (not HasCmdSwitch('/TRAY'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
