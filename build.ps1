@@ -1,8 +1,10 @@
 # Builds caintroller.exe and cAIntroller-gui.exe with the C# compiler included with Windows.
+# Pass -BuildInstaller to also compile cAIntroller-setup.exe using Inno Setup (ISCC.exe).
 param(
     [string]$Out = "$PSScriptRoot\caintroller.exe",
     [string]$GuiOut = "",
-    [string]$Version = "local build"
+    [string]$Version = "local build",
+    [switch]$BuildInstaller
 )
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $md = "$env:WINDIR\System32\WinMetadata"
@@ -39,6 +41,30 @@ try {
         $guiArgs = @("/target:winexe", "/out:$GuiOut") + $commonRefs + @("/r:System.Windows.Forms.dll") + $iconArgs + @("$PSScriptRoot\caintroller-core.cs", $guiSrc, $info)
         & "$fw\csc.exe" @guiArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+
+    if ($BuildInstaller) {
+        $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+        if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+        }
+        if (-not $iscc) {
+            Write-Error "Inno Setup (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
+            exit 1
+        }
+        $stage = Join-Path ([IO.Path]::GetTempPath()) "caintroller-stage-$PID"
+        New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
+        try {
+            Copy-Item $Out, $GuiOut $stage
+            Copy-Item "$PSScriptRoot\start.cmd", "$PSScriptRoot\README.md", "$PSScriptRoot\AGENT-PROMPT.md", "$PSScriptRoot\LICENSE", "$PSScriptRoot\bridge\install.py", "$PSScriptRoot\bridge\watch.py" $stage
+            Copy-Item "$PSScriptRoot\docs\*.md", "$PSScriptRoot\docs\screen.png" "$stage\docs"
+            & $iscc "/DAppVersion=$Version" "/DSourceDir=$stage" "/DOutputDir=$PSScriptRoot" "$PSScriptRoot\installer\cAIntroller.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        finally {
+            Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+        }
     }
     $code = 0
 }
