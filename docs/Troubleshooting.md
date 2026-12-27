@@ -1,11 +1,11 @@
 # Troubleshooting
 
-Start with `caintroller.exe status`.
+Start with `caintroller status` (or check the **cAIntroller** window).
 
 | It says | What to do |
 |---|---|
-| `'caintroller serve' is not running` | Open `start.cmd` and leave it open |
-| `NO BOARD` | Check the USB cable, and close anything else using the port. The `start.cmd` window says more |
+| `'caintroller serve' is not running` | Run `caintroller` or open **cAIntroller** from the Start Menu |
+| `NO BOARD` | Check the USB cable, and close anything else using the port. The log in the cAIntroller window says more |
 | `WAITING` | The board is ready, but the PS2's BlueRetro has not found it. See below |
 | `PAIRING` for over a minute | Restart the BlueRetro. See below |
 | `CONNECTED` | The controller side is working |
@@ -58,10 +58,10 @@ For Bluetooth, startup should report **Bluetooth enhanced mode enabled** and nor
 
 ## Several serial ports
 
-If the `start.cmd` window lists several ports, start it with the board's port:
+In the cAIntroller window, pick the board's port from the **Board port** dropdown. If you run the console version directly, pass the port:
 
 ```powershell
-.\start.cmd COM5
+caintroller serve COM5
 ```
 
 Device Manager lists ports under "Ports (COM & LPT)". Unplug the board to see which one disappears.
