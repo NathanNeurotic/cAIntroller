@@ -150,11 +150,24 @@ public static class PipeClient
                 response = "ERROR 'caintroller serve' is not running, or is busy";
                 return 1;
             }
-            var wr = new StreamWriter(pipe);
-            wr.WriteLine(line);
-            wr.Flush();
-            response = new StreamReader(pipe).ReadLine() ?? "ERROR no answer";
-            return response.StartsWith("ERROR") ? 1 : 0;
+            try
+            {
+                var wr = new StreamWriter(pipe);
+                wr.WriteLine(line);
+                wr.Flush();
+                response = new StreamReader(pipe).ReadLine() ?? "ERROR no answer";
+                return response.StartsWith("ERROR") ? 1 : 0;
+            }
+            catch (IOException)
+            {
+                response = "ERROR connection closed";
+                return 1;
+            }
+            catch (ObjectDisposedException)
+            {
+                response = "ERROR connection closed";
+                return 1;
+            }
         }
     }
 }
@@ -195,6 +208,15 @@ public static class ScreenShot
 
 public static class BoardUpdater
 {
+    public static void ParseUpdateArgs(string[] args, out string comPort, out string firmwarePath)
+    {
+        comPort = args.FirstOrDefault(x =>
+            x.StartsWith("COM", StringComparison.OrdinalIgnoreCase)
+            && !x.EndsWith(".bin", StringComparison.OrdinalIgnoreCase));
+        firmwarePath = args.FirstOrDefault(x =>
+            x.EndsWith(".bin", StringComparison.OrdinalIgnoreCase));
+    }
+
     public static string OnlyPort(string command)
     {
         var all = SerialPort.GetPortNames().Distinct().ToArray();
@@ -328,9 +350,10 @@ public class BridgeCore : IDisposable
     public bool TryAcquireSingleInstance()
     {
         if (mutexOwned) return true;
-        var m = new Mutex(false, mutexName);
+        Mutex m = null;
         try
         {
+            m = new Mutex(false, mutexName);
             bool acquired = false;
             try { acquired = m.WaitOne(0, false); }
             catch (AbandonedMutexException) { acquired = true; }
@@ -346,7 +369,7 @@ public class BridgeCore : IDisposable
         }
         catch
         {
-            m.Dispose();
+            if (m != null) try { m.Dispose(); } catch { }
             return false;
         }
     }

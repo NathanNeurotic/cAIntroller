@@ -44,13 +44,13 @@ With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts 
 
 ## Buttons work, but the DualSense does not vibrate
 
-With `start.cmd` open, use another terminal in the same folder.
+With cAIntroller running, use the buttons in the cAIntroller window or any terminal (use `.\caintroller.exe` if you are running from the portable zip).
 
-1. Run `.\caintroller.exe rumble-test`. The controller should pulse three times. If it does not, the problem is between the PC and the controller. Send us the lines the `start.cmd` window shows about the DualSense.
-2. If that works, run `.\caintroller.exe rumble-on`. BlueRetro starts with rumble turned off, and then ignores the PS2's vibration. This turns it on and BlueRetro remembers it.
+1. Click **Rumble Test** (or run `caintroller rumble-test`). The controller should pulse three times. If it does not, the problem is between the PC and the controller. Send us the lines the cAIntroller log shows about the DualSense.
+2. If that works, click **Enable BlueRetro Rumble** (or run `caintroller rumble-on`). BlueRetro starts with rumble turned off, and then ignores the PS2's vibration. This turns it on and BlueRetro remembers it.
 3. If it says the board needs newer firmware, [update the board](Install-firmware.md#update-later-without-the-button), then try again.
 4. If it says the BlueRetro does not answer, open [BlueRetro's web config](https://blueretro.io), select the first output, set **Accessories** to **Rumble** and save. BlueRetro v1.7.3 needs this. The controller may disconnect once and come back.
-5. Play a game with vibration turned on in its own settings. The `start.cmd` window should show `PS2 rumble request`. The PS2's own menu does not vibrate.
+5. Play a game with vibration turned on in its own settings. The cAIntroller log should show `PS2 rumble request`. The PS2's own menu does not vibrate.
 
 If your BlueRetro uses separate settings for each game, run `rumble-on` with that game running.
 
@@ -76,7 +76,7 @@ Make sure nothing is pressing on your own controller. Then unplug the BlueRetro 
 
 ## See what the board is doing
 
-Close `start.cmd`, then run this in the download folder:
+Quit cAIntroller (click **Quit** or run `caintroller stop`), then run this in the cAIntroller folder:
 
 ```powershell
 pip install esptool==4.8.1

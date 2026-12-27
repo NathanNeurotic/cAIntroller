@@ -41,8 +41,11 @@ static class GuiProgram
         {
             if (!bridge.TryAcquireSingleInstance())
             {
-                string resp;
-                PipeClient.Send("show", pipeName, 500, out resp);
+                if (!startInTray)
+                {
+                    string resp;
+                    PipeClient.Send("show", pipeName, 500, out resp);
+                }
                 return 0;
             }
 
@@ -92,6 +95,7 @@ sealed class MainForm : Form
     bool allowClose;
     bool updatingControls;
     bool busyAction;
+    volatile bool flashingFirmware;
     volatile bool stateDirty = true;
 
     public MainForm(BridgeCore bridge, AppSettings settings, string initialPort, bool startInTray)
@@ -178,10 +182,15 @@ sealed class MainForm : Form
         statusGrid.Controls.Add(portRow, 1, 1);
 
         statusGrid.Controls.Add(new Label { Text = "Controllers:", AutoSize = true, Margin = new Padding(0, 4, 8, 4) }, 0, 2);
-        padsLabel = new Label { Text = "none", AutoSize = true, Margin = new Padding(0, 4, 0, 4) };
+        padsLabel = new Label { Text = "none", AutoSize = true, MaximumSize = new Size(440, 0), Margin = new Padding(0, 4, 0, 4) };
         statusGrid.Controls.Add(padsLabel, 1, 2);
 
         statusGroup.Controls.Add(statusGrid);
+        statusGroup.SizeChanged += (s, e) =>
+        {
+            int maxW = Math.Max(200, statusGroup.ClientSize.Width - 115);
+            if (padsLabel.MaximumSize.Width != maxW) padsLabel.MaximumSize = new Size(maxW, 0);
+        };
         root.Controls.Add(statusGroup, 0, 0);
 
         // 2. Quick actions
@@ -460,6 +469,7 @@ sealed class MainForm : Form
 
         new Thread(() =>
         {
+            flashingFirmware = true;
             bridge.PauseBoard();
             try
             {
@@ -472,6 +482,7 @@ sealed class MainForm : Form
             }
             finally
             {
+                flashingFirmware = false;
                 bridge.ResumeBoard();
                 InvokeSafe(() =>
                 {
@@ -494,19 +505,50 @@ sealed class MainForm : Form
 
     void OnUiTick()
     {
-        bool addedLog = false;
+        var batch = new List<string>();
+        bool trimmed = false;
         string line;
         while (logQueue.TryDequeue(out line))
         {
+            batch.Add(line);
             logLines.AddLast(line);
-            while (logLines.Count > MaxLogLines) logLines.RemoveFirst();
-            addedLog = true;
+            while (logLines.Count > MaxLogLines) { logLines.RemoveFirst(); trimmed = true; }
         }
-        if (addedLog)
+        if (batch.Count > 0)
         {
-            logBox.Text = string.Join(Environment.NewLine, logLines.ToArray()) + Environment.NewLine;
-            logBox.SelectionStart = logBox.TextLength;
-            logBox.ScrollToCaret();
+            bool autoScroll = logBox.SelectionLength == 0 && logBox.SelectionStart >= Math.Max(0, logBox.TextLength - 2);
+            if (!trimmed)
+            {
+                string chunk = string.Join(Environment.NewLine, batch.ToArray()) + Environment.NewLine;
+                if (autoScroll)
+                {
+                    logBox.AppendText(chunk);
+                }
+                else
+                {
+                    int selStart = logBox.SelectionStart;
+                    int selLen = logBox.SelectionLength;
+                    logBox.AppendText(chunk);
+                    logBox.SelectionStart = Math.Min(selStart, logBox.TextLength);
+                    logBox.SelectionLength = Math.Min(selLen, logBox.TextLength - logBox.SelectionStart);
+                }
+            }
+            else
+            {
+                int selStart = logBox.SelectionStart;
+                int selLen = logBox.SelectionLength;
+                logBox.Text = string.Join(Environment.NewLine, logLines.ToArray()) + Environment.NewLine;
+                if (autoScroll)
+                {
+                    logBox.SelectionStart = logBox.TextLength;
+                    logBox.ScrollToCaret();
+                }
+                else
+                {
+                    logBox.SelectionStart = Math.Min(selStart, logBox.TextLength);
+                    logBox.SelectionLength = Math.Min(selLen, logBox.TextLength - logBox.SelectionStart);
+                }
+            }
         }
         if (stateDirty)
         {
@@ -574,6 +616,17 @@ sealed class MainForm : Form
         }
     }
 
+    bool ConfirmQuitDuringUpdate()
+    {
+        if (!flashingFirmware) return true;
+        return MessageBox.Show(
+            this,
+            "A board firmware update is in progress. Quitting now will abort the update (the board keeps its old firmware). Quit anyway?",
+            "Update in Progress",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning) == DialogResult.Yes;
+    }
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (!allowClose && e.CloseReason == CloseReason.UserClosing && trayAvailable && settings.CloseToTray)
@@ -582,12 +635,18 @@ sealed class MainForm : Form
             HideToTray();
             return;
         }
+        if (!allowClose && e.CloseReason == CloseReason.UserClosing && !ConfirmQuitDuringUpdate())
+        {
+            e.Cancel = true;
+            return;
+        }
         Cleanup();
         base.OnFormClosing(e);
     }
 
     void QuitCleanly()
     {
+        if (!ConfirmQuitDuringUpdate()) return;
         allowClose = true;
         Cleanup();
         Close();

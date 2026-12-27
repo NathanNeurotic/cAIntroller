@@ -10,22 +10,40 @@ BUILD_PS1 = ROOT / "build.ps1"
 
 
 def normalize_path_entry(entry: str) -> str:
-    return entry.strip().rstrip("\\").lower()
+    s = entry.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        s = s[1:-1].strip()
+    while len(s) > 3 and s.endswith("\\"):
+        s = s[:-1]
+    return s.lower()
 
 
 def add_dir_to_path(orig_path: str, target_dir: str) -> str:
     target_norm = normalize_path_entry(target_dir)
-    parts = [p for p in orig_path.split(";") if p.strip()]
+    parts = [p.strip() for p in orig_path.split(";") if p.strip()]
     for p in parts:
         if normalize_path_entry(p) == target_norm:
             return orig_path
-    parts.append(target_dir.rstrip("\\"))
-    return ";".join(parts)
+    clean_target = target_dir.strip()
+    while len(clean_target) > 3 and clean_target.endswith("\\"):
+        clean_target = clean_target[:-1]
+    base = orig_path.rstrip(" ;")
+    return clean_target if not base else base + ";" + clean_target
 
 
 def remove_dir_from_path(orig_path: str, target_dir: str) -> str:
     target_norm = normalize_path_entry(target_dir)
-    kept = [p for p in orig_path.split(";") if p.strip() and normalize_path_entry(p) != target_norm]
+    found = False
+    kept = []
+    for p in orig_path.split(";"):
+        if not p.strip():
+            continue
+        if normalize_path_entry(p) == target_norm:
+            found = True
+        else:
+            kept.append(p)
+    if not found:
+        return orig_path
     return ";".join(kept)
 
 
@@ -34,7 +52,11 @@ def test_path_helpers():
     assert add_dir_to_path("", d) == d
     assert add_dir_to_path("C:\\Tools;C:\\Users\\alice\\AppData\\Local\\cAIntroller\\", d) == "C:\\Tools;C:\\Users\\alice\\AppData\\Local\\cAIntroller\\"
     assert add_dir_to_path(r"C:\Tools;c:\users\alice\appdata\local\caintroller", d) == r"C:\Tools;c:\users\alice\appdata\local\caintroller"
+    assert add_dir_to_path(f'C:\\Tools;"{d}"', d) == f'C:\\Tools;"{d}"'
+    assert add_dir_to_path("C:\\Tools; ", d) == "C:\\Tools;" + d
+    assert normalize_path_entry("D:\\") == "d:\\"
     with_similar = r"C:\Tools;C:\Users\alice\AppData\Local\cAIntroller-old"
+    assert remove_dir_from_path(with_similar, d) == with_similar
     added = add_dir_to_path(with_similar, d)
     assert added == with_similar + ";" + d
     removed = remove_dir_from_path(added, d + "\\")
@@ -63,6 +85,9 @@ def test_iss_script():
         "AddDirToUserPath",
         "RemoveDirFromUserPath",
         "NormalizePathEntry",
+        "Length(Result) > 3",
+        "%localappdata%",
+        "Found: Boolean",
         "RegWriteExpandStringValue",
         r"Software\Microsoft\Windows\CurrentVersion\Run",
         "RegDeleteValue",

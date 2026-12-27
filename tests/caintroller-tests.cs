@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -491,6 +492,91 @@ static class TestRunner
         }
     }
 
+    static void TestPipeClientHandlesBrokenServerCleanly()
+    {
+        string pipeName = "caintroller-broken-" + Guid.NewGuid().ToString("N");
+        var ready = new ManualResetEventSlim(false);
+        var srv = new Thread(() =>
+        {
+            using (var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1))
+            {
+                ready.Set();
+                pipe.WaitForConnection();
+                // Immediately drop connection without writing a reply.
+            }
+        });
+        srv.Start();
+        AssertEqual(true, ready.Wait(2000), "broken server ready");
+        string resp;
+        int rc = PipeClient.Send("status", pipeName, 2000, out resp);
+        srv.Join(2000);
+        AssertEqual(1, rc, "broken server returns rc=1");
+        Assert(resp != null && resp.StartsWith("ERROR"), "broken server returns ERROR, got: " + resp);
+    }
+
+    static void TestGuiDuplicateTrayFlagStaysQuiet()
+    {
+        string dir = Environment.GetEnvironmentVariable("CAINTROLLER_TEST_BIN");
+        string guiExe = Path.Combine(dir, "cAIntroller-gui.exe");
+        string pipe = "caintroller-dup-tray-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-DupTray-" + Guid.NewGuid().ToString("N");
+        string settings = Path.Combine(Path.GetTempPath(), "caintroller-duptray-" + Guid.NewGuid().ToString("N") + ".ini");
+
+        var psi1 = new ProcessStartInfo(guiExe, "--tray COM999") { UseShellExecute = false };
+        psi1.EnvironmentVariables["CAINTROLLER_PIPE"] = pipe;
+        psi1.EnvironmentVariables["CAINTROLLER_MUTEX"] = mutex;
+        psi1.EnvironmentVariables["CAINTROLLER_SETTINGS"] = settings;
+        psi1.EnvironmentVariables["CAINTROLLER_DISABLE_PADS"] = "1";
+
+        Process gui1 = Process.Start(psi1);
+        try
+        {
+            string resp = "";
+            int rc = 1;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                rc = PipeClient.Send("status", pipe, 500, out resp);
+                if (rc == 0) break;
+                Thread.Sleep(50);
+            }
+            AssertEqual(0, rc, "first tray gui started");
+
+            var psi2 = new ProcessStartInfo(guiExe, "--tray") { UseShellExecute = false };
+            psi2.EnvironmentVariables["CAINTROLLER_PIPE"] = pipe;
+            psi2.EnvironmentVariables["CAINTROLLER_MUTEX"] = mutex;
+            psi2.EnvironmentVariables["CAINTROLLER_SETTINGS"] = settings;
+            psi2.EnvironmentVariables["CAINTROLLER_DISABLE_PADS"] = "1";
+            using (var gui2 = Process.Start(psi2))
+            {
+                AssertEqual(true, gui2.WaitForExit(3000), "duplicate --tray gui exited cleanly");
+                AssertEqual(0, gui2.ExitCode, "duplicate --tray gui exit 0");
+            }
+
+            string stopResp;
+            AssertEqual(0, PipeClient.Send("stop", pipe, 3000, out stopResp), "stop accepted");
+            AssertEqual(true, gui1.WaitForExit(5000), "first gui exited");
+        }
+        finally
+        {
+            if (!gui1.HasExited) { try { gui1.Kill(); } catch { } }
+            gui1.Dispose();
+            try { if (File.Exists(settings)) File.Delete(settings); } catch { }
+        }
+    }
+
+    static void TestCliUpdatePortParsingCaseInsensitive()
+    {
+        string port, file;
+        BoardUpdater.ParseUpdateArgs(new[] { "COMBO.BIN" }, out port, out file);
+        AssertEqual(null, port, "COMBO.BIN is not treated as a COM port");
+        AssertEqual("COMBO.BIN", file, "COMBO.BIN is parsed as firmware file");
+
+        BoardUpdater.ParseUpdateArgs(new[] { "COM5", "FW.BIN" }, out port, out file);
+        AssertEqual("COM5", port, "COM5 parsed as port");
+        AssertEqual("FW.BIN", file, "FW.BIN parsed as firmware file");
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -509,6 +595,9 @@ static class TestRunner
         Run("TestPauseBoardWaitsForBoardLoopIdle", TestPauseBoardWaitsForBoardLoopIdle);
         Run("TestRapidStartStopDisposeNoObjectDisposed", TestRapidStartStopDisposeNoObjectDisposed);
         Run("TestGuiEarlyShowAndStopNoRace", TestGuiEarlyShowAndStopNoRace);
+        Run("TestPipeClientHandlesBrokenServerCleanly", TestPipeClientHandlesBrokenServerCleanly);
+        Run("TestGuiDuplicateTrayFlagStaysQuiet", TestGuiDuplicateTrayFlagStaysQuiet);
+        Run("TestCliUpdatePortParsingCaseInsensitive", TestCliUpdatePortParsingCaseInsensitive);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

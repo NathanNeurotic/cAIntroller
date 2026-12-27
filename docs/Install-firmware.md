@@ -12,7 +12,7 @@ This is for the **second ESP32 board**, the one plugged into your PC. The BlueRe
 
 Use Chrome or Edge on a PC.
 
-1. Plug the board in, and close `start.cmd` if it is running.
+1. Plug the board in, and quit cAIntroller if it is running.
 2. Press **Install**, then pick the board's port. It is usually called CH340, CP210x or USB Serial.
 3. If it cannot connect, hold the board's **BOOT** button, try again, and let go once the install starts.
 4. When it asks about erasing the board, say yes.
@@ -21,13 +21,15 @@ If no port is listed, try another USB cable, since some only carry power. You ma
 
 ## Update later, without the button
 
-Once the board has firmware version 2 or newer, you can update it over USB. Close `start.cmd`, then run this in the new download's folder:
+Once the board has firmware version 2 or newer, you can update it over USB. In the cAIntroller window, click **Update Board...** (it pauses the board connection, installs the bundled firmware, and reconnects automatically).
+
+Or from a terminal, quit cAIntroller (`caintroller stop`) and run:
 
 ```powershell
-.\caintroller.exe update
+caintroller update
 ```
 
-Add the port, such as `COM5`, if you have several. It takes about a minute. If it is interrupted, the board keeps its old firmware. Afterwards, [restart the BlueRetro](Troubleshooting.md#it-stays-on-waiting) if it does not reconnect.
+(If you use the portable zip, run `.\caintroller.exe update` from the extracted folder.) Add the port, such as `COM5`, if you have several. It takes about a minute. If it is interrupted, the board keeps its old firmware. Afterwards, [restart the BlueRetro](Troubleshooting.md#it-stays-on-waiting) if it does not reconnect.
 
 ## With Python
 

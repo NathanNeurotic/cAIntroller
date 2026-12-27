@@ -107,8 +107,8 @@ static class Program
 
     static int UpdateBoard(string[] a)
     {
-        string name = a.FirstOrDefault(x => x.StartsWith("COM", StringComparison.OrdinalIgnoreCase) && !x.EndsWith(".bin"));
-        string file = a.FirstOrDefault(x => x.EndsWith(".bin", StringComparison.OrdinalIgnoreCase));
+        string name, file;
+        BoardUpdater.ParseUpdateArgs(a, out name, out file);
         BoardUpdater.Update(name, file, Console.WriteLine);
         return 0;
     }

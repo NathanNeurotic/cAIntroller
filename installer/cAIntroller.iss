@@ -48,22 +48,28 @@ Filename: "{app}\cAIntroller-gui.exe"; Description: "Launch cAIntroller"; Flags:
 
 [Code]
 function NormalizePathEntry(S: string): string;
+var
+  LocalAppData: string;
 begin
   Result := Trim(S);
-  while (Length(Result) > 0) and (Result[Length(Result)] = '\') do
-    Delete(Result, Length(Result), 1);
+  if (Length(Result) >= 2) and (Result[1] = '"') and (Result[Length(Result)] = '"') then
+    Result := Trim(Copy(Result, 2, Length(Result) - 2));
   Result := Lowercase(Result);
+  LocalAppData := Lowercase(ExpandConstant('{localappdata}'));
+  StringChangeEx(Result, '%localappdata%', LocalAppData, True);
+  while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
 end;
 
 procedure AddDirToUserPath(Dir: string);
 var
-  OrigPath, Remaining, Entry, NormDir, CleanDir, NewPath: string;
+  OrigPath, BasePath, Remaining, Entry, NormDir, CleanDir, NewPath: string;
   SemiPos: Integer;
 begin
   CleanDir := Trim(Dir);
-  while (Length(CleanDir) > 0) and (CleanDir[Length(CleanDir)] = '\') do
+  while (Length(CleanDir) > 3) and (CleanDir[Length(CleanDir)] = '\') do
     Delete(CleanDir, Length(CleanDir), 1);
-  NormDir := Lowercase(CleanDir);
+  NormDir := NormalizePathEntry(CleanDir);
 
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
     OrigPath := '';
@@ -86,12 +92,14 @@ begin
       Exit;
   end;
 
-  if Length(Trim(OrigPath)) = 0 then
+  BasePath := Trim(OrigPath);
+  while (Length(BasePath) > 0) and ((BasePath[Length(BasePath)] = ';') or (BasePath[Length(BasePath)] = ' ')) do
+    Delete(BasePath, Length(BasePath), 1);
+
+  if Length(BasePath) = 0 then
     NewPath := CleanDir
-  else if OrigPath[Length(OrigPath)] = ';' then
-    NewPath := OrigPath + CleanDir
   else
-    NewPath := OrigPath + ';' + CleanDir;
+    NewPath := BasePath + ';' + CleanDir;
 
   RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', NewPath);
 end;
@@ -100,11 +108,13 @@ procedure RemoveDirFromUserPath(Dir: string);
 var
   OrigPath, Remaining, Entry, NormDir, NewPath: string;
   SemiPos: Integer;
+  Found: Boolean;
 begin
   NormDir := NormalizePathEntry(Dir);
   if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', OrigPath) then
     Exit;
 
+  Found := False;
   NewPath := '';
   Remaining := OrigPath;
   while Length(Remaining) > 0 do
@@ -120,13 +130,21 @@ begin
       Entry := Remaining;
       Remaining := '';
     end;
-    if (Length(Trim(Entry)) > 0) and (NormalizePathEntry(Entry) <> NormDir) then
+    if Length(Trim(Entry)) > 0 then
     begin
-      if Length(NewPath) > 0 then
-        NewPath := NewPath + ';';
-      NewPath := NewPath + Entry;
+      if NormalizePathEntry(Entry) = NormDir then
+        Found := True
+      else
+      begin
+        if Length(NewPath) > 0 then
+          NewPath := NewPath + ';';
+        NewPath := NewPath + Entry;
+      end;
     end;
   end;
+
+  if not Found then
+    Exit;
 
   RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', NewPath);
 end;
