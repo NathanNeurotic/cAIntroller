@@ -303,6 +303,63 @@ static class TestRunner
         }
     }
 
+    static void TestGuiTrayLifecycleAndSingleInstance()
+    {
+        string dir = Environment.GetEnvironmentVariable("CAINTROLLER_TEST_BIN");
+        Assert(!string.IsNullOrEmpty(dir), "CAINTROLLER_TEST_BIN not set");
+        string guiExe = Path.Combine(dir, "cAIntroller-gui.exe");
+        Assert(File.Exists(guiExe), "cAIntroller-gui.exe missing: " + guiExe);
+
+        string pipe = "caintroller-gui-e2e-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-GuiE2e-" + Guid.NewGuid().ToString("N");
+        string settings = Path.Combine(Path.GetTempPath(), "caintroller-gui-settings-" + Guid.NewGuid().ToString("N") + ".ini");
+
+        var psi1 = new ProcessStartInfo(guiExe, "--tray COM999") { UseShellExecute = false };
+        psi1.EnvironmentVariables["CAINTROLLER_PIPE"] = pipe;
+        psi1.EnvironmentVariables["CAINTROLLER_MUTEX"] = mutex;
+        psi1.EnvironmentVariables["CAINTROLLER_SETTINGS"] = settings;
+        psi1.EnvironmentVariables["CAINTROLLER_DISABLE_PADS"] = "1";
+
+        Process gui1 = Process.Start(psi1);
+        try
+        {
+            string resp = "";
+            int rc = 1;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                rc = PipeClient.Send("status", pipe, 500, out resp);
+                if (rc == 0) break;
+                Thread.Sleep(100);
+            }
+            AssertEqual(0, rc, "GUI answered status over pipe, got: " + resp);
+            Assert(resp.StartsWith("NO BOARD") || resp.StartsWith("WAITING") || resp.StartsWith("CONNECTED"), "valid status prefix: " + resp);
+
+            var psi2 = new ProcessStartInfo(guiExe, "--tray COM999") { UseShellExecute = false };
+            psi2.EnvironmentVariables["CAINTROLLER_PIPE"] = pipe;
+            psi2.EnvironmentVariables["CAINTROLLER_MUTEX"] = mutex;
+            psi2.EnvironmentVariables["CAINTROLLER_SETTINGS"] = settings;
+            psi2.EnvironmentVariables["CAINTROLLER_DISABLE_PADS"] = "1";
+            using (var gui2 = Process.Start(psi2))
+            {
+                AssertEqual(true, gui2.WaitForExit(3000), "second GUI instance exited promptly");
+                AssertEqual(0, gui2.ExitCode, "second GUI exit code 0");
+            }
+
+            string stopResp;
+            AssertEqual(0, PipeClient.Send("stop", pipe, 3000, out stopResp), "stop command accepted");
+            AssertEqual("OK", stopResp, "stop reply OK");
+            AssertEqual(true, gui1.WaitForExit(5000), "first GUI exited cleanly after stop");
+            AssertEqual(0, gui1.ExitCode, "first GUI exit code 0");
+        }
+        finally
+        {
+            if (!gui1.HasExited) { try { gui1.Kill(); } catch { } }
+            gui1.Dispose();
+            try { if (File.Exists(settings)) File.Delete(settings); } catch { }
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -316,6 +373,7 @@ static class TestRunner
         Run("TestCliBareWithRunningHeadlessPrintsMessage", TestCliBareWithRunningHeadlessPrintsMessage);
         Run("TestCliBareWithRunningGuiSendsShow", TestCliBareWithRunningGuiSendsShow);
         Run("TestCliServeRejectsSecondInstance", TestCliServeRejectsSecondInstance);
+        Run("TestGuiTrayLifecycleAndSingleInstance", TestGuiTrayLifecycleAndSingleInstance);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }
