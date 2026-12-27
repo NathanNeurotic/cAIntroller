@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using Microsoft.Win32;
 
 static class TestRunner
 {
@@ -32,15 +35,166 @@ static class TestRunner
         }
     }
 
-    static void TestScaffoldSanity()
+    static void TestSettingsDefaultsWhenMissing()
     {
-        Assert(true, "sanity");
-        AssertEqual(4, 2 + 2, "math");
+        string path = Path.Combine(Path.GetTempPath(), "caintroller-missing-" + Guid.NewGuid().ToString("N") + ".ini");
+        var s = AppSettings.Load(path);
+        AssertEqual(true, s.CloseToTray, "default CloseToTray");
+        AssertEqual(true, s.MinimizeToTray, "default MinimizeToTray");
+        AssertEqual("Auto", s.ComPort, "default ComPort");
+    }
+
+    static void TestSettingsRoundTripAndMalformedInput()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "caintroller-settings-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(dir, "settings.ini");
+        try
+        {
+            var s = new AppSettings { CloseToTray = false, MinimizeToTray = false, ComPort = "COM7" };
+            s.Save(path);
+            var loaded = AppSettings.Load(path);
+            AssertEqual(false, loaded.CloseToTray, "roundtrip CloseToTray");
+            AssertEqual(false, loaded.MinimizeToTray, "roundtrip MinimizeToTray");
+            AssertEqual("COM7", loaded.ComPort, "roundtrip ComPort");
+
+            File.WriteAllText(path, "\n# comment\ngarbage line\nCloseToTray=notabool\nMinimizeToTray=FALSE\nComPort=   \nUnknownKey=123\n");
+            var malformed = AppSettings.Load(path);
+            AssertEqual(true, malformed.CloseToTray, "malformed CloseToTray falls back to default");
+            AssertEqual(false, malformed.MinimizeToTray, "valid MinimizeToTray still parsed");
+            AssertEqual("Auto", malformed.ComPort, "blank ComPort falls back to Auto");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    static void TestStartupRegistryRoundTrip()
+    {
+        string subKey = @"Software\cAIntrollerTest-" + Guid.NewGuid().ToString("N");
+        string exe = @"C:\App\cAIntroller-gui.exe";
+        try
+        {
+            AssertEqual(false, StartupRegistry.IsEnabled(subKey, "cAIntroller"), "initially disabled");
+            StartupRegistry.SetEnabled(true, exe, subKey, "cAIntroller");
+            AssertEqual(true, StartupRegistry.IsEnabled(subKey, "cAIntroller"), "enabled after SetEnabled(true)");
+            using (var k = Registry.CurrentUser.OpenSubKey(subKey, false))
+            {
+                Assert(k != null, "test key exists");
+                AssertEqual("\"" + exe + "\" --tray", (string)k.GetValue("cAIntroller"), "exact Run value");
+            }
+            StartupRegistry.SetEnabled(false, exe, subKey, "cAIntroller");
+            AssertEqual(false, StartupRegistry.IsEnabled(subKey, "cAIntroller"), "disabled after SetEnabled(false)");
+        }
+        finally
+        {
+            try { Registry.CurrentUser.DeleteSubKeyTree(subKey, false); } catch { }
+        }
+    }
+
+    static void TestBridgeMutexAndAbandonedRecovery()
+    {
+        string mutexName = @"Local\cAIntroller-Test-" + Guid.NewGuid().ToString("N");
+        string pipeName = "caintroller-test-" + Guid.NewGuid().ToString("N");
+        using (var first = new BridgeCore(pipeName, mutexName, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, first.TryAcquireSingleInstance(), "first acquires mutex");
+            bool secondAcquired = true;
+            var other = new Thread(() =>
+            {
+                using (var second = new BridgeCore(pipeName, mutexName, headless: true, enableLocalPads: false))
+                    secondAcquired = second.TryAcquireSingleInstance();
+            });
+            other.Start();
+            other.Join();
+            AssertEqual(false, secondAcquired, "second blocked by mutex");
+        }
+
+        string abandonedMutex = @"Local\cAIntroller-Abandoned-" + Guid.NewGuid().ToString("N");
+        var t = new Thread(() =>
+        {
+            bool created;
+            var m = new Mutex(true, abandonedMutex, out created);
+            GC.KeepAlive(m);
+            // Exit thread without releasing mutex to simulate killed process.
+        });
+        t.Start();
+        t.Join();
+
+        using (var recovered = new BridgeCore(pipeName, abandonedMutex, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, recovered.TryAcquireSingleInstance(), "recovers abandoned mutex");
+        }
+    }
+
+    static void TestPipeShowStopAndStatus()
+    {
+        string pipeName = "caintroller-pipe-" + Guid.NewGuid().ToString("N");
+        string mutexName = @"Local\cAIntroller-Pipe-" + Guid.NewGuid().ToString("N");
+        bool showFired = false;
+        var stopEvent = new ManualResetEventSlim(false);
+        using (var guiBridge = new BridgeCore(pipeName, mutexName, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, guiBridge.TryAcquireSingleInstance(), "acquire gui mutex");
+            guiBridge.OnShowRequested = () => showFired = true;
+            guiBridge.OnStopRequested = () => stopEvent.Set();
+            guiBridge.Start("COM999");
+
+            string resp;
+            int rc = PipeClient.Send("status", pipeName, 3000, out resp);
+            AssertEqual(0, rc, "status rc");
+            Assert(resp.StartsWith("NO BOARD"), "status starts with NO BOARD, got: " + resp);
+
+            rc = PipeClient.Send("show", pipeName, 3000, out resp);
+            AssertEqual(0, rc, "show rc");
+            AssertEqual("OK", resp, "gui show reply");
+            AssertEqual(true, showFired, "OnShowRequested fired");
+
+            rc = PipeClient.Send("stop", pipeName, 3000, out resp);
+            AssertEqual(0, rc, "stop rc");
+            AssertEqual("OK", resp, "stop reply");
+            AssertEqual(true, stopEvent.Wait(1000), "OnStopRequested fired");
+        }
+
+        string pipeName2 = "caintroller-pipe2-" + Guid.NewGuid().ToString("N");
+        string mutexName2 = @"Local\cAIntroller-Pipe2-" + Guid.NewGuid().ToString("N");
+        using (var headlessBridge = new BridgeCore(pipeName2, mutexName2, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, headlessBridge.TryAcquireSingleInstance(), "acquire headless mutex");
+            headlessBridge.Start("COM999");
+            string resp;
+            int rc = PipeClient.Send("show", pipeName2, 3000, out resp);
+            AssertEqual(0, rc, "headless show rc");
+            AssertEqual("OK headless", resp, "headless show reply");
+            headlessBridge.Stop();
+        }
+    }
+
+    static void TestPauseBoardPreventsReopen()
+    {
+        string pipeName = "caintroller-pause-" + Guid.NewGuid().ToString("N");
+        string mutexName = @"Local\cAIntroller-Pause-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(pipeName, mutexName, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire pause mutex");
+            bridge.Start("COM999");
+            bridge.PauseBoard();
+            AssertEqual(true, bridge.IsBoardPaused, "IsBoardPaused after PauseBoard");
+            AssertEqual("PAUSED", bridge.Link, "Link is PAUSED while paused");
+            bridge.ResumeBoard();
+            AssertEqual(false, bridge.IsBoardPaused, "IsBoardPaused after ResumeBoard");
+            bridge.Stop();
+        }
     }
 
     static int Main(string[] args)
     {
-        Run("TestScaffoldSanity", TestScaffoldSanity);
+        Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
+        Run("TestSettingsRoundTripAndMalformedInput", TestSettingsRoundTripAndMalformedInput);
+        Run("TestStartupRegistryRoundTrip", TestStartupRegistryRoundTrip);
+        Run("TestBridgeMutexAndAbandonedRecovery", TestBridgeMutexAndAbandonedRecovery);
+        Run("TestPipeShowStopAndStatus", TestPipeShowStopAndStatus);
+        Run("TestPauseBoardPreventsReopen", TestPauseBoardPreventsReopen);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }
