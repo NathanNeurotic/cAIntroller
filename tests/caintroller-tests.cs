@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using Microsoft.Win32;
@@ -187,6 +188,121 @@ static class TestRunner
         }
     }
 
+    static int RunExe(string exePath, string args, Dictionary<string, string> env, out string stdout, out string stderr)
+    {
+        var psi = new ProcessStartInfo(exePath, args)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        if (env != null)
+            foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+        using (var p = Process.Start(psi))
+        {
+            stdout = p.StandardOutput.ReadToEnd();
+            stderr = p.StandardError.ReadToEnd();
+            if (!p.WaitForExit(10000)) { try { p.Kill(); } catch { } throw new Exception("process timed out: " + exePath + " " + args); }
+            return p.ExitCode;
+        }
+    }
+
+    static string TestCliExe()
+    {
+        string dir = Environment.GetEnvironmentVariable("CAINTROLLER_TEST_BIN");
+        Assert(!string.IsNullOrEmpty(dir), "CAINTROLLER_TEST_BIN not set");
+        string exe = Path.Combine(dir, "caintroller.exe");
+        Assert(File.Exists(exe), "test caintroller.exe missing: " + exe);
+        return exe;
+    }
+
+    static void TestCliHelpExitZero()
+    {
+        string exe = TestCliExe();
+        foreach (var flag in new[] { "--help", "-h", "help" })
+        {
+            string so, se;
+            int rc = RunExe(exe, flag, null, out so, out se);
+            AssertEqual(0, rc, flag + " exit code");
+            Assert(so.Contains("caintroller status") && so.Contains("caintroller rumble-on"), flag + " prints usage");
+        }
+    }
+
+    static void TestCliBareWithoutGuiFallsBackToUsage()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "caintroller-nogui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string copy = Path.Combine(dir, "caintroller.exe");
+            File.Copy(TestCliExe(), copy);
+            var env = new Dictionary<string, string> {
+                { "CAINTROLLER_PIPE", "caintroller-nogui-" + Guid.NewGuid().ToString("N") },
+                { "CAINTROLLER_MUTEX", @"Local\cAIntroller-NoGui-" + Guid.NewGuid().ToString("N") }
+            };
+            string so, se;
+            int rc = RunExe(copy, "", env, out so, out se);
+            AssertEqual(2, rc, "bare without gui exits 2");
+            Assert(so.Contains("caintroller status"), "bare without gui prints usage");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    static void TestCliBareWithRunningHeadlessPrintsMessage()
+    {
+        string pipe = "caintroller-cli-hl-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-CliHl-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(pipe, mutex, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire headless");
+            bridge.Start("COM999");
+            var env = new Dictionary<string, string> { { "CAINTROLLER_PIPE", pipe }, { "CAINTROLLER_MUTEX", mutex } };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "", env, out so, out se);
+            AssertEqual(0, rc, "bare with headless exits 0");
+            Assert(so.Contains("already running in console mode"), "prints console mode message, got: " + so);
+            bridge.Stop();
+        }
+    }
+
+    static void TestCliBareWithRunningGuiSendsShow()
+    {
+        string pipe = "caintroller-cli-gui-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-CliGui-" + Guid.NewGuid().ToString("N");
+        var shown = new ManualResetEventSlim(false);
+        using (var bridge = new BridgeCore(pipe, mutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire gui");
+            bridge.OnShowRequested = () => shown.Set();
+            bridge.Start("COM999");
+            var env = new Dictionary<string, string> { { "CAINTROLLER_PIPE", pipe }, { "CAINTROLLER_MUTEX", mutex } };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "", env, out so, out se);
+            AssertEqual(0, rc, "bare with gui exits 0");
+            AssertEqual(true, shown.Wait(1000), "OnShowRequested fired");
+            bridge.Stop();
+        }
+    }
+
+    static void TestCliServeRejectsSecondInstance()
+    {
+        string pipe = "caintroller-cli-dup-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-CliDup-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(pipe, mutex, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire first");
+            var env = new Dictionary<string, string> { { "CAINTROLLER_PIPE", pipe }, { "CAINTROLLER_MUTEX", mutex } };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "serve COM999", env, out so, out se);
+            AssertEqual(1, rc, "second serve exits 1");
+            Assert((so + se).Contains("ERROR cAIntroller is already running"), "prints already running error, got: " + so + se);
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -195,6 +311,11 @@ static class TestRunner
         Run("TestBridgeMutexAndAbandonedRecovery", TestBridgeMutexAndAbandonedRecovery);
         Run("TestPipeShowStopAndStatus", TestPipeShowStopAndStatus);
         Run("TestPauseBoardPreventsReopen", TestPauseBoardPreventsReopen);
+        Run("TestCliHelpExitZero", TestCliHelpExitZero);
+        Run("TestCliBareWithoutGuiFallsBackToUsage", TestCliBareWithoutGuiFallsBackToUsage);
+        Run("TestCliBareWithRunningHeadlessPrintsMessage", TestCliBareWithRunningHeadlessPrintsMessage);
+        Run("TestCliBareWithRunningGuiSendsShow", TestCliBareWithRunningGuiSendsShow);
+        Run("TestCliServeRejectsSecondInstance", TestCliServeRejectsSecondInstance);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }
