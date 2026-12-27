@@ -276,12 +276,18 @@ public class BridgeCore : IDisposable
     readonly Stopwatch sinceAsk = Stopwatch.StartNew();
     readonly AutoResetEvent inputEvent = new AutoResetEvent(false);
     readonly ManualResetEventSlim boardAllowed = new ManualResetEventSlim(true);
+    readonly ManualResetEventSlim boardIdle = new ManualResetEventSlim(true);
     readonly ManualResetEventSlim stoppedEvent = new ManualResetEventSlim(false);
+    readonly object boardStateLock = new object();
 
     byte[] lastSent = new byte[7];
     SerialPort port;
     Mutex instanceMutex;
     bool mutexOwned;
+    int mutexOwnerThreadId = -1;
+    Thread boardThread;
+    Thread pumpThread;
+    Thread pipeThread;
     bool timerPeriodSet;
     int stopped;
     volatile string link = "NO BOARD";
@@ -335,6 +341,7 @@ public class BridgeCore : IDisposable
             }
             instanceMutex = m;
             mutexOwned = true;
+            mutexOwnerThreadId = Thread.CurrentThread.ManagedThreadId;
             return true;
         }
         catch
@@ -374,9 +381,12 @@ public class BridgeCore : IDisposable
         timeBeginPeriod(1);  // without this, Windows rounds every short wait up to about 16 ms
         timerPeriodSet = true;
         if (enableLocalPads) LocalPads.Start(Log, NotifyState);
-        new Thread(BoardLoop) { IsBackground = true }.Start();
-        new Thread(Pump) { IsBackground = true }.Start();
-        new Thread(ServePipe) { IsBackground = true }.Start();
+        boardThread = new Thread(BoardLoop) { IsBackground = true };
+        pumpThread = new Thread(Pump) { IsBackground = true };
+        pipeThread = new Thread(ServePipe) { IsBackground = true };
+        boardThread.Start();
+        pumpThread.Start();
+        pipeThread.Start();
     }
 
     public void WaitForStop()
@@ -400,18 +410,36 @@ public class BridgeCore : IDisposable
 
     public void PauseBoard()
     {
-        isBoardPaused = true;
-        boardAllowed.Reset();
-        CloseActivePort();
-        activePort = "";
-        SetLink("PAUSED");
+        lock (boardStateLock)
+        {
+            isBoardPaused = true;
+            boardAllowed.Reset();
+            CloseActivePort();
+            activePort = "";
+            SetLink("PAUSED");
+        }
+        try { boardIdle.Wait(4000); } catch (ObjectDisposedException) { }
     }
 
     public void ResumeBoard()
     {
-        isBoardPaused = false;
-        SetLink("NO BOARD");
-        boardAllowed.Set();
+        lock (boardStateLock)
+        {
+            isBoardPaused = false;
+            SetLink("NO BOARD");
+            boardAllowed.Set();
+        }
+    }
+
+    void ReleaseMutexIfOwner()
+    {
+        if (mutexOwned && instanceMutex != null && Thread.CurrentThread.ManagedThreadId == mutexOwnerThreadId)
+        {
+            try { instanceMutex.ReleaseMutex(); } catch { }
+            mutexOwned = false;
+            try { instanceMutex.Dispose(); } catch { }
+            instanceMutex = null;
+        }
     }
 
     void CloseActivePort()
@@ -429,43 +457,62 @@ public class BridgeCore : IDisposable
 
     public void Stop()
     {
-        if (Interlocked.Exchange(ref stopped, 1) != 0) return;
-        Neutral();
-        isBoardPaused = false;
-        boardAllowed.Set();
-        CloseActivePort();
-        // Wake ServePipe if it is blocked in WaitForConnection().
-        try
+        if (Interlocked.Exchange(ref stopped, 1) == 0)
         {
-            using (var wake = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
-                wake.Connect(150);
+            Neutral();
+            lock (boardStateLock)
+            {
+                isBoardPaused = false;
+                try { boardAllowed.Set(); } catch (ObjectDisposedException) { }
+                CloseActivePort();
+            }
+            try { inputEvent.Set(); } catch (ObjectDisposedException) { }
+            // Wake ServePipe if it is blocked in WaitForConnection() on another thread.
+            if (!ReferenceEquals(Thread.CurrentThread, pipeThread))
+            {
+                try
+                {
+                    using (var wake = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
+                        wake.Connect(150);
+                }
+                catch { }
+            }
+            if (timerPeriodSet)
+            {
+                timerPeriodSet = false;
+                try { timeEndPeriod(1); } catch { }
+            }
+            if (ReferenceEquals(activeInstance, this)) activeInstance = null;
+            stoppedEvent.Set();
         }
-        catch { }
-        if (timerPeriodSet)
+        JoinWorker(boardThread);
+        JoinWorker(pumpThread);
+        JoinWorker(pipeThread);
+        ReleaseMutexIfOwner();
+    }
+
+    static void JoinWorker(Thread t)
+    {
+        if (t != null && !ReferenceEquals(Thread.CurrentThread, t) && t.IsAlive)
         {
-            timerPeriodSet = false;
-            try { timeEndPeriod(1); } catch { }
+            try { t.Join(2000); } catch { }
         }
-        if (ReferenceEquals(activeInstance, this)) activeInstance = null;
-        if (mutexOwned && instanceMutex != null)
-        {
-            try { instanceMutex.ReleaseMutex(); } catch { }
-            mutexOwned = false;
-        }
-        if (instanceMutex != null)
-        {
-            try { instanceMutex.Dispose(); } catch { }
-            instanceMutex = null;
-        }
-        stoppedEvent.Set();
     }
 
     public void Dispose()
     {
         Stop();
-        try { inputEvent.Dispose(); } catch { }
-        try { boardAllowed.Dispose(); } catch { }
-        try { stoppedEvent.Dispose(); } catch { }
+        ReleaseMutexIfOwner();
+        bool anyAlive = (boardThread != null && boardThread.IsAlive)
+            || (pumpThread != null && pumpThread.IsAlive)
+            || (pipeThread != null && pipeThread.IsAlive);
+        if (!anyAlive)
+        {
+            try { inputEvent.Dispose(); } catch { }
+            try { boardAllowed.Dispose(); } catch { }
+            try { boardIdle.Dispose(); } catch { }
+            try { stoppedEvent.Dispose(); } catch { }
+        }
     }
 
     void ServePipe()
@@ -517,8 +564,11 @@ public class BridgeCore : IDisposable
         int lastRumbleLow = -1, lastRumbleHigh = -1;
         while (Volatile.Read(ref stopped) == 0)
         {
-            boardAllowed.Wait();
+            boardIdle.Set();
+            try { boardAllowed.Wait(); }
+            catch (ObjectDisposedException) { break; }
             if (Volatile.Read(ref stopped) != 0) break;
+            boardIdle.Reset();
             SerialPort p = null;
             try
             {
@@ -526,14 +576,18 @@ public class BridgeCore : IDisposable
                 // DTR and RTS are wired to the board's reset and BOOT pins, so leave them off.
                 p = new SerialPort(n, 115200) { DtrEnable = false, RtsEnable = false, NewLine = "\n", ReadTimeout = 3000, WriteTimeout = 500 };
                 p.Open();
-                if (isBoardPaused || Volatile.Read(ref stopped) != 0)
+                lock (boardStateLock)
                 {
-                    try { p.Dispose(); } catch { }
-                    continue;
+                    if (isBoardPaused || Volatile.Read(ref stopped) != 0)
+                    {
+                        try { p.Dispose(); } catch { }
+                        p = null;
+                        continue;
+                    }
+                    lock (sendLock) port = p;
+                    activePort = n;
+                    NotifyState();
                 }
-                lock (sendLock) port = p;
-                activePort = n;
-                NotifyState();
                 Log("board open on " + n);
                 last = "";
                 while (Volatile.Read(ref stopped) == 0 && !isBoardPaused)
@@ -544,8 +598,12 @@ public class BridgeCore : IDisposable
                     if (l.StartsWith("S "))
                     {
                         string nextLink = l.Substring(2);
-                        if (nextLink != link) Log("bluetooth: " + nextLink);
-                        SetLink(nextLink);
+                        lock (boardStateLock)
+                        {
+                            if (isBoardPaused || Volatile.Read(ref stopped) != 0) break;
+                            if (nextLink != link) Log("bluetooth: " + nextLink);
+                            SetLink(nextLink);
+                        }
                     }
                     else if (l.StartsWith("A ")) { rumbleSetting = l.Substring(2); Log("board: " + l); }
                     else if (l.Length == 5 && l[0] == 'F')
@@ -569,22 +627,30 @@ public class BridgeCore : IDisposable
             }
             catch (Exception e)
             {
-                if (!isBoardPaused && Volatile.Read(ref stopped) == 0)
+                lock (boardStateLock)
                 {
-                    activePort = "";
-                    SetLink("NO BOARD");
-                    string m = e.GetBaseException().Message;
-                    if (m != last) Log("board: " + m);
-                    last = m;
+                    if (!isBoardPaused && Volatile.Read(ref stopped) == 0)
+                    {
+                        activePort = "";
+                        SetLink("NO BOARD");
+                        string m = e.GetBaseException().Message;
+                        if (m != last) Log("board: " + m);
+                        last = m;
+                    }
                 }
             }
-            lock (sendLock)
+            finally
             {
-                if (ReferenceEquals(port, p)) port = null;
-                if (p != null) try { p.Dispose(); } catch { }
+                lock (sendLock)
+                {
+                    if (ReferenceEquals(port, p)) port = null;
+                    if (p != null) try { p.Dispose(); } catch { }
+                }
+                boardIdle.Set();
             }
             if (Volatile.Read(ref stopped) != 0) break;
-            if (!isBoardPaused) Thread.Sleep(1000);
+            for (int w = 0; w < 20 && Volatile.Read(ref stopped) == 0 && !isBoardPaused; w++)
+                Thread.Sleep(50);
         }
     }
 
@@ -643,7 +709,8 @@ public class BridgeCore : IDisposable
     {
         while (Volatile.Read(ref stopped) == 0)
         {
-            inputEvent.WaitOne(20);
+            try { inputEvent.WaitOne(20); }
+            catch (ObjectDisposedException) { break; }
             if (Volatile.Read(ref stopped) != 0) break;
             if (sinceAsk.ElapsedMilliseconds > 200) AskStatus();
             if (port == null || (sinceSend.ElapsedMilliseconds <= 100 && Merged().SequenceEqual(lastSent))) continue;

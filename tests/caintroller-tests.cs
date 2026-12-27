@@ -360,6 +360,137 @@ static class TestRunner
         }
     }
 
+    static void TestStopReleasesMutexOnOwningThreadWithoutAbandonment()
+    {
+        string pipe = "caintroller-mtx-" + Guid.NewGuid().ToString("N");
+        string mutexName = @"Local\cAIntroller-Mtx-" + Guid.NewGuid().ToString("N");
+        var started = new ManualResetEventSlim(false);
+        Exception threadErr = null;
+        var owner = new Thread(() =>
+        {
+            try
+            {
+                using (var bridge = new BridgeCore(pipe, mutexName, headless: true, enableLocalPads: false))
+                {
+                    AssertEqual(true, bridge.TryAcquireSingleInstance(), "owner acquires mutex");
+                    bridge.Start("COM999");
+                    started.Set();
+                    bridge.WaitForStop();
+                }
+            }
+            catch (Exception ex) { threadErr = ex; }
+        });
+        owner.Start();
+        AssertEqual(true, started.Wait(3000), "owner started");
+
+        // Hold an open handle to the mutex on a watcher thread so Windows keeps the kernel object
+        // alive across owner exit and would mark it abandoned if owner did not release it properly.
+        using (var watcher = new Mutex(false, mutexName))
+        {
+            string resp;
+            AssertEqual(0, PipeClient.Send("stop", pipe, 3000, out resp), "pipe stop succeeded");
+            AssertEqual("OK", resp, "pipe stop reply");
+            AssertEqual(true, owner.Join(4000), "owner thread exited");
+            Assert(threadErr == null, "owner thread had no error: " + threadErr);
+
+            bool acquiredCleanly = false;
+            bool wasAbandoned = false;
+            var probe = new Thread(() =>
+            {
+                using (var m = new Mutex(false, mutexName))
+                {
+                    try { acquiredCleanly = m.WaitOne(0, false); if (acquiredCleanly) m.ReleaseMutex(); }
+                    catch (AbandonedMutexException) { wasAbandoned = true; try { m.ReleaseMutex(); } catch { } }
+                }
+            });
+            probe.Start();
+            probe.Join();
+            AssertEqual(false, wasAbandoned, "mutex must be released cleanly, not abandoned");
+            AssertEqual(true, acquiredCleanly, "subsequent thread acquires mutex cleanly");
+        }
+    }
+
+    static void TestPauseBoardWaitsForBoardLoopIdle()
+    {
+        string pipe = "caintroller-pause2-" + Guid.NewGuid().ToString("N");
+        string mutexName = @"Local\cAIntroller-Pause2-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(pipe, mutexName, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire pause2 mutex");
+            bridge.Start("COM999");
+            Thread.Sleep(50);
+            bridge.PauseBoard();
+            AssertEqual(true, bridge.IsBoardPaused, "IsBoardPaused after PauseBoard");
+            AssertEqual("PAUSED", bridge.Link, "Link is PAUSED");
+            AssertEqual("", bridge.ActivePort, "ActivePort cleared while paused");
+            Thread.Sleep(150);
+            AssertEqual("PAUSED", bridge.Link, "Link stays PAUSED without flicker");
+            bridge.ResumeBoard();
+            AssertEqual(false, bridge.IsBoardPaused, "IsBoardPaused cleared after ResumeBoard");
+            bridge.Stop();
+        }
+    }
+
+    static void TestRapidStartStopDisposeNoObjectDisposed()
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            string pipe = "caintroller-rapid-" + i + "-" + Guid.NewGuid().ToString("N");
+            string mutexName = @"Local\cAIntroller-Rapid-" + i + "-" + Guid.NewGuid().ToString("N");
+            using (var bridge = new BridgeCore(pipe, mutexName, headless: false, enableLocalPads: false))
+            {
+                AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire rapid " + i);
+                bridge.Start("COM999");
+                Thread.Sleep(20);
+                bridge.Stop();
+            }
+        }
+    }
+
+    static void TestGuiEarlyShowAndStopNoRace()
+    {
+        string dir = Environment.GetEnvironmentVariable("CAINTROLLER_TEST_BIN");
+        Assert(!string.IsNullOrEmpty(dir), "CAINTROLLER_TEST_BIN not set");
+        string guiExe = Path.Combine(dir, "cAIntroller-gui.exe");
+        string pipe = "caintroller-early-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-Early-" + Guid.NewGuid().ToString("N");
+        string settings = Path.Combine(Path.GetTempPath(), "caintroller-early-" + Guid.NewGuid().ToString("N") + ".ini");
+
+        var psi = new ProcessStartInfo(guiExe, "--tray COM999") { UseShellExecute = false };
+        psi.EnvironmentVariables["CAINTROLLER_PIPE"] = pipe;
+        psi.EnvironmentVariables["CAINTROLLER_MUTEX"] = mutex;
+        psi.EnvironmentVariables["CAINTROLLER_SETTINGS"] = settings;
+        psi.EnvironmentVariables["CAINTROLLER_DISABLE_PADS"] = "1";
+
+        Process gui = Process.Start(psi);
+        try
+        {
+            string resp = "";
+            int rc = 1;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                rc = PipeClient.Send("show", pipe, 500, out resp);
+                if (rc == 0) break;
+                Thread.Sleep(50);
+            }
+            AssertEqual(0, rc, "early show succeeded");
+            AssertEqual("OK", resp, "early show reply");
+
+            string stopResp;
+            AssertEqual(0, PipeClient.Send("stop", pipe, 3000, out stopResp), "early stop succeeded");
+            AssertEqual("OK", stopResp, "early stop reply");
+            AssertEqual(true, gui.WaitForExit(5000), "GUI exited cleanly");
+            AssertEqual(0, gui.ExitCode, "GUI exit code 0");
+        }
+        finally
+        {
+            if (!gui.HasExited) { try { gui.Kill(); } catch { } }
+            gui.Dispose();
+            try { if (File.Exists(settings)) File.Delete(settings); } catch { }
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -374,6 +505,10 @@ static class TestRunner
         Run("TestCliBareWithRunningGuiSendsShow", TestCliBareWithRunningGuiSendsShow);
         Run("TestCliServeRejectsSecondInstance", TestCliServeRejectsSecondInstance);
         Run("TestGuiTrayLifecycleAndSingleInstance", TestGuiTrayLifecycleAndSingleInstance);
+        Run("TestStopReleasesMutexOnOwningThreadWithoutAbandonment", TestStopReleasesMutexOnOwningThreadWithoutAbandonment);
+        Run("TestPauseBoardWaitsForBoardLoopIdle", TestPauseBoardWaitsForBoardLoopIdle);
+        Run("TestRapidStartStopDisposeNoObjectDisposed", TestRapidStartStopDisposeNoObjectDisposed);
+        Run("TestGuiEarlyShowAndStopNoRace", TestGuiEarlyShowAndStopNoRace);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

@@ -134,13 +134,18 @@ end;
 procedure StopRunningInstance(Dir: string);
 var
   CliExe: string;
-  ResultCode: Integer;
+  ResultCode, Waited: Integer;
 begin
+  if not CheckForMutexes('Local\cAIntroller-Bridge') then
+    Exit;
   CliExe := AddBackslash(Dir) + 'caintroller.exe';
   if FileExists(CliExe) then
-  begin
     Exec(CliExe, 'stop', Dir, SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(400);
+  Waited := 0;
+  while (Waited < 40) and CheckForMutexes('Local\cAIntroller-Bridge') do
+  begin
+    Sleep(100);
+    Waited := Waited + 1;
   end;
 end;
 
@@ -156,15 +161,11 @@ begin
     AddDirToUserPath(ExpandConstant('{app}'));
 end;
 
-function InitializeUninstall(): Boolean;
-begin
-  StopRunningInstance(ExpandConstant('{app}'));
-  Result := True;
-end;
-
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
+    StopRunningInstance(ExpandConstant('{app}'))
+  else if CurUninstallStep = usPostUninstall then
   begin
     RemoveDirFromUserPath(ExpandConstant('{app}'));
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'cAIntroller');

@@ -4,7 +4,9 @@ param(
     [string]$Out = "$PSScriptRoot\caintroller.exe",
     [string]$GuiOut = "",
     [string]$Version = "local build",
-    [switch]$BuildInstaller
+    [switch]$BuildInstaller,
+    [string]$FirmwareDir = "",
+    [string]$BlueRetroDir = ""
 )
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $md = "$env:WINDIR\System32\WinMetadata"
@@ -59,6 +61,30 @@ try {
             Copy-Item $Out, $GuiOut $stage
             Copy-Item "$PSScriptRoot\start.cmd", "$PSScriptRoot\README.md", "$PSScriptRoot\AGENT-PROMPT.md", "$PSScriptRoot\LICENSE", "$PSScriptRoot\bridge\install.py", "$PSScriptRoot\bridge\watch.py" $stage
             Copy-Item "$PSScriptRoot\docs\*.md", "$PSScriptRoot\docs\screen.png" "$stage\docs"
+
+            $fwSource = $FirmwareDir
+            if (-not $fwSource) {
+                if (Test-Path "$PSScriptRoot\pkg\cAIntroller\firmware\firmware.bin") { $fwSource = "$PSScriptRoot\pkg\cAIntroller\firmware" }
+                elseif (Test-Path "$PSScriptRoot\bridge\.pio\build\bridge\firmware.bin") { $fwSource = "$PSScriptRoot\bridge\.pio\build\bridge" }
+            }
+            if ($fwSource -and (Test-Path $fwSource)) {
+                New-Item -ItemType Directory -Force -Path "$stage\firmware" | Out-Null
+                Copy-Item "$fwSource\*.bin" "$stage\firmware" -ErrorAction SilentlyContinue
+                Copy-Item "$fwSource\NimBLE-*.txt" "$stage\firmware" -ErrorAction SilentlyContinue
+            } else {
+                Write-Warning "No firmware directory found; cAIntroller-setup.exe will not include firmware\firmware.bin (pass -FirmwareDir to include it)."
+            }
+
+            $brSource = $BlueRetroDir
+            if (-not $brSource -and (Test-Path "$PSScriptRoot\pkg\cAIntroller\blueretro")) {
+                $brSource = "$PSScriptRoot\pkg\cAIntroller\blueretro"
+            }
+            if ($brSource -and (Test-Path $brSource)) {
+                Copy-Item $brSource "$stage\blueretro" -Recurse
+            } else {
+                Write-Warning "No BlueRetro firmware directory found; cAIntroller-setup.exe will not include blueretro\ (pass -BlueRetroDir to include it)."
+            }
+
             & $iscc "/DAppVersion=$Version" "/DSourceDir=$stage" "/DOutputDir=$PSScriptRoot" "$PSScriptRoot\installer\cAIntroller.iss"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }

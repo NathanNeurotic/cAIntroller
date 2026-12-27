@@ -57,7 +57,9 @@ def test_iss_script():
         "desktopicon",
         "Flags: unchecked",
         "PrepareToInstall",
-        "InitializeUninstall",
+        "CurUninstallStepChanged",
+        "usUninstall",
+        "CheckForMutexes('Local\\cAIntroller-Bridge')",
         "AddDirToUserPath",
         "RemoveDirFromUserPath",
         "NormalizePathEntry",
@@ -67,6 +69,7 @@ def test_iss_script():
     ]
     for token in required:
         assert token in text, f"installer/cAIntroller.iss missing required token: {token}"
+    assert "InitializeUninstall" not in text, "uninstall must not stop running app before confirmation"
     assert "VersionInfoVersion=" not in text, "do not set numeric VersionInfoVersion from rolling string"
 
 
@@ -102,6 +105,9 @@ def test_build_ps1_installer_switch():
     text = BUILD_PS1.read_text("utf-8")
     assert "BuildInstaller" in text, "build.ps1 missing -BuildInstaller switch"
     assert "ISCC.exe" in text, "build.ps1 missing ISCC.exe invocation"
+    assert "FirmwareDir" in text, "build.ps1 missing -FirmwareDir parameter"
+    assert "BlueRetroDir" in text, "build.ps1 missing -BlueRetroDir parameter"
+    assert "Write-Warning" in text, "build.ps1 must warn when firmware or blueretro is missing"
 
 
 def main():

@@ -122,6 +122,9 @@ sealed class MainForm : Form
         uiTimer.Tick += (s, e) => OnUiTick();
         uiTimer.Start();
 
+        // Ensure the WinForms handle exists on the STA UI thread before the pipe server can
+        // dispatch show/stop callbacks via BeginInvoke.
+        if (!IsHandleCreated) CreateHandle();
         bridge.Start(initialPort);
         RefreshStatusUi();
     }
@@ -460,7 +463,6 @@ sealed class MainForm : Form
             bridge.PauseBoard();
             try
             {
-                Thread.Sleep(250);
                 BoardUpdater.Update(selectedPort, chosenFile, msg => EnqueueLocalLog("update: " + msg));
                 EnqueueLocalLog("Board firmware update finished.");
             }
@@ -608,8 +610,8 @@ sealed class MainForm : Form
         try
         {
             if (IsDisposed) return;
-            if (IsHandleCreated) BeginInvoke(action);
-            else action();
+            if (!InvokeRequired) action();
+            else if (IsHandleCreated) BeginInvoke(action);
         }
         catch { }
     }
