@@ -48,8 +48,12 @@ try {
     if ($BuildInstaller) {
         $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
         if (-not $iscc) {
-            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            if (Test-Path $candidate) { $iscc = $candidate }
+            foreach ($candidate in @(
+                "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+                "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            )) {
+                if (Test-Path $candidate) { $iscc = $candidate; break }
+            }
         }
         if (-not $iscc) {
             Write-Error "Inno Setup (ISCC.exe) not found. Install it with: winget install JRSoftware.InnoSetup"
