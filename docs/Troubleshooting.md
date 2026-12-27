@@ -58,11 +58,14 @@ For Bluetooth, startup should report **Bluetooth enhanced mode enabled** and nor
 
 ## Several serial ports
 
-In the cAIntroller window, pick the board's port from the **Board port** dropdown. If you run the console version directly, pass the port:
+In the cAIntroller window, pick the board's port from the **Board port** dropdown. If you are running the headless console bridge instead, stop it first and then restart with the chosen port:
 
 ```powershell
+caintroller stop
 caintroller serve COM5
 ```
+
+(Portable zip: run `.\caintroller.exe stop` and `.\caintroller.exe serve COM5` from the extracted folder.)
 
 Device Manager lists ports under "Ports (COM & LPT)". Unplug the board to see which one disappears.
 
@@ -76,7 +79,7 @@ Make sure nothing is pressing on your own controller. Then unplug the BlueRetro 
 
 ## See what the board is doing
 
-Quit cAIntroller (click **Quit** or run `caintroller stop`), then run this in the cAIntroller folder:
+Quit cAIntroller (click **Quit**, run `caintroller stop`, or run `.\caintroller.exe stop` in a portable zip folder), then run this in the cAIntroller folder:
 
 ```powershell
 pip install esptool==4.8.1

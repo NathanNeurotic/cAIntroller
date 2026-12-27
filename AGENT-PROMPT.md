@@ -1,12 +1,12 @@
 You can see and control my real PlayStation 2 from this Windows PC.
 
-Tool: `caintroller` (on your PATH when installed with `cAIntroller-setup.exe`, or `caintroller.exe` in the same folder as this file).
+Tool: `caintroller` (on your PATH when installed with `cAIntroller-setup.exe`). For portable zip folders, run `.\caintroller.exe` from this folder or use its full path for every command below.
 
 How it works: cAIntroller talks over USB to an ESP32 board, which is a Bluetooth gamepad paired to the BlueRetro adapter in the PS2's controller port. OBS shows the PS2's video, and cAIntroller saves pictures of the OBS window.
 
 Start:
 1. Run `caintroller status`. `CONNECTED` means ready.
-2. If it says serve is not running, run `caintroller` to open the desktop app (or start `caintroller serve` as a separate background process). Only one copy can run. If it reports several serial ports, ask me which one is the ESP32 and use `caintroller serve COMx` or pick the port in the app window. Connecting can take up to 30 seconds.
+2. If it says serve is not running, run `caintroller` to open the desktop app (or start `caintroller serve` as a separate background process). Only one copy can run. If it reports several serial ports, ask me which one is the ESP32, then pick that port in the app window, or stop the console bridge (`caintroller stop`) and restart it with `caintroller serve COMx` (portable: `.\caintroller.exe stop` then `.\caintroller.exe serve COMx`). Connecting can take up to 30 seconds.
 
 Commands:
 - `caintroller shot C:\path\screen.png` saves what is on screen. Open the image and look at it.

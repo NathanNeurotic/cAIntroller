@@ -23,13 +23,14 @@ If no port is listed, try another USB cable, since some only carry power. You ma
 
 Once the board has firmware version 2 or newer, you can update it over USB. In the cAIntroller window, click **Update Board...** (it pauses the board connection, installs the bundled firmware, and reconnects automatically).
 
-Or from a terminal, quit cAIntroller (`caintroller stop`) and run:
+Or from a terminal, quit cAIntroller and run the updater:
 
 ```powershell
+caintroller stop
 caintroller update
 ```
 
-(If you use the portable zip, run `.\caintroller.exe update` from the extracted folder.) Add the port, such as `COM5`, if you have several. It takes about a minute. If it is interrupted, the board keeps its old firmware. Afterwards, [restart the BlueRetro](Troubleshooting.md#it-stays-on-waiting) if it does not reconnect.
+(If you use the portable zip, run `.\caintroller.exe stop` and `.\caintroller.exe update` from the extracted folder.) Add the port, such as `COM5`, if you have several. It takes about a minute. If it is interrupted, the board keeps its old firmware. Afterwards, [restart the BlueRetro](Troubleshooting.md#it-stays-on-waiting) if it does not reconnect.
 
 ## With Python
 

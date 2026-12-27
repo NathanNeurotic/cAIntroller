@@ -62,19 +62,29 @@ try {
         $stage = Join-Path ([IO.Path]::GetTempPath()) "caintroller-stage-$PID"
         New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
         try {
-            Copy-Item $Out, $GuiOut $stage
+            Copy-Item $Out "$stage\caintroller.exe"
+            Copy-Item $GuiOut "$stage\cAIntroller-gui.exe"
             Copy-Item "$PSScriptRoot\start.cmd", "$PSScriptRoot\README.md", "$PSScriptRoot\AGENT-PROMPT.md", "$PSScriptRoot\LICENSE", "$PSScriptRoot\bridge\install.py", "$PSScriptRoot\bridge\watch.py" $stage
             Copy-Item "$PSScriptRoot\docs\*.md", "$PSScriptRoot\docs\screen.png" "$stage\docs"
 
             $fwSource = $FirmwareDir
+            $usedPioFallback = $false
             if (-not $fwSource) {
                 if (Test-Path "$PSScriptRoot\pkg\cAIntroller\firmware\firmware.bin") { $fwSource = "$PSScriptRoot\pkg\cAIntroller\firmware" }
-                elseif (Test-Path "$PSScriptRoot\bridge\.pio\build\bridge\firmware.bin") { $fwSource = "$PSScriptRoot\bridge\.pio\build\bridge" }
+                elseif (Test-Path "$PSScriptRoot\bridge\.pio\build\bridge\firmware.bin") { $fwSource = "$PSScriptRoot\bridge\.pio\build\bridge"; $usedPioFallback = $true }
             }
             if ($fwSource -and (Test-Path $fwSource)) {
                 New-Item -ItemType Directory -Force -Path "$stage\firmware" | Out-Null
                 Copy-Item "$fwSource\*.bin" "$stage\firmware" -ErrorAction SilentlyContinue
                 Copy-Item "$fwSource\NimBLE-*.txt" "$stage\firmware" -ErrorAction SilentlyContinue
+                if (-not (Test-Path "$stage\firmware\boot_app0.bin")) {
+                    $bootApp0 = Join-Path $env:USERPROFILE ".platformio\packages\framework-arduinoespressif32\tools\partitions\boot_app0.bin"
+                    if (Test-Path $bootApp0) {
+                        Copy-Item $bootApp0 "$stage\firmware\boot_app0.bin"
+                    } elseif ($usedPioFallback) {
+                        Write-Warning "boot_app0.bin not found in $fwSource or PlatformIO packages; install.py requires boot_app0.bin."
+                    }
+                }
             } else {
                 Write-Warning "No firmware directory found; cAIntroller-setup.exe will not include firmware\firmware.bin (pass -FirmwareDir to include it)."
             }

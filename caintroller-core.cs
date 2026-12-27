@@ -100,7 +100,7 @@ public static class StartupRegistry
     public const string DefaultRunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string DefaultValueName = "cAIntroller";
 
-    public static bool IsEnabled(string subKey = DefaultRunKey, string valueName = DefaultValueName)
+    public static bool IsEnabled(string subKey = DefaultRunKey, string valueName = DefaultValueName, string expectedExePath = null)
     {
         try
         {
@@ -108,7 +108,12 @@ public static class StartupRegistry
             {
                 if (k == null) return false;
                 var val = k.GetValue(valueName) as string;
-                return !string.IsNullOrWhiteSpace(val);
+                if (string.IsNullOrWhiteSpace(val)) return false;
+                if (string.IsNullOrWhiteSpace(expectedExePath)) return true;
+                string trimmed = val.Trim();
+                string quoted = "\"" + expectedExePath.Trim() + "\"";
+                return trimmed.StartsWith(quoted, StringComparison.OrdinalIgnoreCase)
+                    || trimmed.Equals(expectedExePath.Trim(), StringComparison.OrdinalIgnoreCase);
             }
         }
         catch { return false; }
@@ -323,7 +328,7 @@ public class BridgeCore : IDisposable
     public Action<string> OnLog;
     public Action OnStateChanged;
     public Action OnShowRequested;
-    public Action OnStopRequested;
+    public Func<bool> OnStopRequested;
 
     public string Link { get { return link; } }
     public string ActivePort { get { return activePort; } }
@@ -555,6 +560,28 @@ public class BridgeCore : IDisposable
                         string line = rd.ReadLine();
                         if (line == null) continue;
                         string trimmed = line.Trim().ToLowerInvariant();
+                        if (trimmed == "stop")
+                        {
+                            var onStop = OnStopRequested;
+                            bool allow = onStop == null || onStop();
+                            if (!allow)
+                            {
+                                string denied = "ERROR stop cancelled";
+                                Log(line + " -> " + denied);
+                                wr.WriteLine(denied);
+                                wr.Flush();
+                                pipe.WaitForPipeDrain();
+                                continue;
+                            }
+                            Neutral();
+                            CloseActivePort();
+                            Log(line + " -> OK");
+                            wr.WriteLine("OK");
+                            wr.Flush();
+                            pipe.WaitForPipeDrain();
+                            Stop();
+                            return;
+                        }
                         string ans;
                         try { ans = HandleCommand(trimmed); }
                         catch (Exception x) { Neutral(); ans = "ERROR " + x.GetBaseException().Message; }
@@ -562,13 +589,6 @@ public class BridgeCore : IDisposable
                         wr.WriteLine(ans);
                         wr.Flush();
                         pipe.WaitForPipeDrain();
-                        if (trimmed == "stop")
-                        {
-                            var onStop = OnStopRequested;
-                            if (onStop != null) onStop();
-                            Stop();
-                            return;
-                        }
                     }
                     catch (IOException) { Neutral(); }
                 }
@@ -590,8 +610,11 @@ public class BridgeCore : IDisposable
             boardIdle.Set();
             try { boardAllowed.Wait(); }
             catch (ObjectDisposedException) { break; }
-            if (Volatile.Read(ref stopped) != 0) break;
-            boardIdle.Reset();
+            lock (boardStateLock)
+            {
+                if (isBoardPaused || Volatile.Read(ref stopped) != 0) continue;
+                boardIdle.Reset();
+            }
             SerialPort p = null;
             try
             {

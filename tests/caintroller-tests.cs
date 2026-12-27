@@ -80,6 +80,8 @@ static class TestRunner
             AssertEqual(false, StartupRegistry.IsEnabled(subKey, "cAIntroller"), "initially disabled");
             StartupRegistry.SetEnabled(true, exe, subKey, "cAIntroller");
             AssertEqual(true, StartupRegistry.IsEnabled(subKey, "cAIntroller"), "enabled after SetEnabled(true)");
+            AssertEqual(true, StartupRegistry.IsEnabled(subKey, "cAIntroller", exe), "matches registered exe path");
+            AssertEqual(false, StartupRegistry.IsEnabled(subKey, "cAIntroller", @"C:\Other\cAIntroller-gui.exe"), "does not match different exe path");
             using (var k = Registry.CurrentUser.OpenSubKey(subKey, false))
             {
                 Assert(k != null, "test key exists");
@@ -139,7 +141,7 @@ static class TestRunner
         {
             AssertEqual(true, guiBridge.TryAcquireSingleInstance(), "acquire gui mutex");
             guiBridge.OnShowRequested = () => showFired = true;
-            guiBridge.OnStopRequested = () => stopEvent.Set();
+            guiBridge.OnStopRequested = () => { stopEvent.Set(); return true; };
             guiBridge.Start("COM999");
 
             string resp;
@@ -577,6 +579,90 @@ static class TestRunner
         AssertEqual("FW.BIN", file, "FW.BIN parsed as firmware file");
     }
 
+    static void TestCliBareLaunchDoesNotBlockRedirectedStdout()
+    {
+        string cliExe = TestCliExe();
+        string pipe = "caintroller-noinherit-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-NoInherit-" + Guid.NewGuid().ToString("N");
+        string settings = Path.Combine(Path.GetTempPath(), "caintroller-noinherit-" + Guid.NewGuid().ToString("N") + ".ini");
+        var env = new Dictionary<string, string> {
+            { "CAINTROLLER_PIPE", pipe },
+            { "CAINTROLLER_MUTEX", mutex },
+            { "CAINTROLLER_SETTINGS", settings },
+            { "CAINTROLLER_DISABLE_PADS", "1" }
+        };
+
+        try
+        {
+            var psi = new ProcessStartInfo(cliExe, "gui --tray COM999")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+
+            using (var p = Process.Start(psi))
+            {
+                string so = "";
+                string se = "";
+                var tOut = new Thread(() => { so = p.StandardOutput.ReadToEnd(); }) { IsBackground = true };
+                var tErr = new Thread(() => { se = p.StandardError.ReadToEnd(); }) { IsBackground = true };
+                tOut.Start();
+                tErr.Start();
+                AssertEqual(true, p.WaitForExit(3000), "CLI exited promptly");
+                AssertEqual(0, p.ExitCode, "CLI exit code 0, err=" + se);
+                AssertEqual(true, tOut.Join(2000), "redirected stdout reached EOF while GUI stays running");
+                AssertEqual(true, tErr.Join(2000), "redirected stderr reached EOF while GUI stays running");
+            }
+
+            string resp = "";
+            int rc = 1;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 5000)
+            {
+                rc = PipeClient.Send("status", pipe, 500, out resp);
+                if (rc == 0) break;
+                Thread.Sleep(50);
+            }
+            AssertEqual(0, rc, "launched GUI is still running and serving status, got: " + resp);
+        }
+        finally
+        {
+            string stopResp;
+            PipeClient.Send("stop", pipe, 3000, out stopResp);
+            Thread.Sleep(200);
+            try { if (File.Exists(settings)) File.Delete(settings); } catch { }
+        }
+    }
+
+    static void TestPipeStopCancelsWithoutKillingBridge()
+    {
+        string pipe = "caintroller-cancelstop-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-CancelStop-" + Guid.NewGuid().ToString("N");
+        bool allowStop = false;
+        using (var bridge = new BridgeCore(pipe, mutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire cancelstop mutex");
+            bridge.OnStopRequested = () => allowStop;
+            bridge.Start("COM999");
+
+            string resp;
+            int rc = PipeClient.Send("stop", pipe, 3000, out resp);
+            AssertEqual(1, rc, "cancelled stop returns rc=1");
+            Assert(resp.StartsWith("ERROR"), "cancelled stop returns ERROR, got: " + resp);
+
+            rc = PipeClient.Send("status", pipe, 3000, out resp);
+            AssertEqual(0, rc, "bridge still alive after cancelled stop, got: " + resp);
+
+            allowStop = true;
+            rc = PipeClient.Send("stop", pipe, 3000, out resp);
+            AssertEqual(0, rc, "confirmed stop returns rc=0");
+            AssertEqual("OK", resp, "confirmed stop returns OK");
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -598,6 +684,8 @@ static class TestRunner
         Run("TestPipeClientHandlesBrokenServerCleanly", TestPipeClientHandlesBrokenServerCleanly);
         Run("TestGuiDuplicateTrayFlagStaysQuiet", TestGuiDuplicateTrayFlagStaysQuiet);
         Run("TestCliUpdatePortParsingCaseInsensitive", TestCliUpdatePortParsingCaseInsensitive);
+        Run("TestCliBareLaunchDoesNotBlockRedirectedStdout", TestCliBareLaunchDoesNotBlockRedirectedStdout);
+        Run("TestPipeStopCancelsWithoutKillingBridge", TestPipeStopCancelsWithoutKillingBridge);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

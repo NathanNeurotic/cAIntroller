@@ -120,7 +120,7 @@ sealed class MainForm : Form
         bridge.OnLog = line => logQueue.Enqueue(line);
         bridge.OnStateChanged = () => { stateDirty = true; };
         bridge.OnShowRequested = () => InvokeSafe(ShowFromTray);
-        bridge.OnStopRequested = () => InvokeSafe(QuitCleanly);
+        bridge.OnStopRequested = ConfirmAndScheduleStopFromPipe;
 
         uiTimer = new System.Windows.Forms.Timer { Interval = 100 };
         uiTimer.Tick += (s, e) => OnUiTick();
@@ -319,6 +319,8 @@ sealed class MainForm : Form
         catch (Exception ex)
         {
             trayAvailable = false;
+            allowVisible = true;
+            ShowInTaskbar = true;
             EnqueueLocalLog("tray icon unavailable: " + ex.Message);
         }
     }
@@ -333,7 +335,7 @@ sealed class MainForm : Form
             minimizeToTrayChk.Checked = trayAvailable && settings.MinimizeToTray;
             closeToTrayChk.Enabled = trayAvailable;
             minimizeToTrayChk.Enabled = trayAvailable;
-            startWithWinChk.Checked = StartupRegistry.IsEnabled();
+            startWithWinChk.Checked = StartupRegistry.IsEnabled(expectedExePath: Assembly.GetExecutingAssembly().Location);
         }
         finally { updatingControls = false; }
     }
@@ -398,7 +400,7 @@ sealed class MainForm : Form
         {
             EnqueueLocalLog("startup setting failed: " + ex.Message);
             updatingControls = true;
-            startWithWinChk.Checked = StartupRegistry.IsEnabled();
+            startWithWinChk.Checked = StartupRegistry.IsEnabled(expectedExePath: Assembly.GetExecutingAssembly().Location);
             updatingControls = false;
         }
     }
@@ -644,13 +646,35 @@ sealed class MainForm : Form
         base.OnFormClosing(e);
     }
 
-    void QuitCleanly()
+    bool ConfirmAndScheduleStopFromPipe()
     {
-        if (!ConfirmQuitDuringUpdate()) return;
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return true;
+            bool allow = (bool)Invoke(new Func<bool>(() =>
+            {
+                if (!ConfirmQuitDuringUpdate()) return false;
+                allowClose = true;
+                BeginInvoke(new Action(FinishQuitAfterStop));
+                return true;
+            }));
+            return allow;
+        }
+        catch { return true; }
+    }
+
+    void FinishQuitAfterStop()
+    {
         allowClose = true;
         Cleanup();
         Close();
         Application.Exit();
+    }
+
+    void QuitCleanly()
+    {
+        if (!ConfirmQuitDuringUpdate()) return;
+        FinishQuitAfterStop();
     }
 
     void Cleanup()

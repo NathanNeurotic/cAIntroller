@@ -2,8 +2,8 @@
 
 Any agent should be able to use cAIntroller if it can run commands on your PC and look at image files.
 
-1. Open **cAIntroller** (from the Start Menu or by typing `caintroller`) and wait for `CONNECTED`.
-2. Give your agent this (if you installed with `cAIntroller-setup.exe`, the folder is `%LocalAppData%\cAIntroller`, or click **Open Folder** in the app):
+1. Open **cAIntroller** (from the Start Menu, by typing `caintroller`, or by opening `cAIntroller-gui.exe` in a portable zip folder) and wait for `CONNECTED`.
+2. Give your agent this (if you used the portable zip instead of the installer, replace `%LocalAppData%\cAIntroller` with the folder shown by **Open Folder**):
 
 ```text
 Read %LocalAppData%\cAIntroller\AGENT-PROMPT.md and follow it. It explains how to see and control my real PS2 from this PC. Start by checking the status and taking a screenshot, then tell me what is on screen.

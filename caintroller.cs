@@ -5,9 +5,56 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 static class Program
 {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct STARTUPINFO
+    {
+        public int cb;
+        public string lpReserved, lpDesktop, lpTitle;
+        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+        public short wShowWindow, cbReserved2;
+        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_INFORMATION
+    {
+        public IntPtr hProcess, hThread;
+        public int dwProcessId, dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateProcessW(
+        string lpApplicationName,
+        string lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo,
+        out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CloseHandle(IntPtr hObject);
+
+    static void LaunchDetachedNoInherit(string exePath, string[] args)
+    {
+        string argStr = args != null && args.Length > 0 ? " " + string.Join(" ", args) : "";
+        string cmdLine = "\"" + exePath + "\"" + argStr;
+        var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)) };
+        PROCESS_INFORMATION pi;
+        if (!CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi))
+            throw new Exception("failed to launch " + Path.GetFileName(exePath) + " (win32 error " + Marshal.GetLastWin32Error() + ")");
+        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+    }
     static string PipeName()
     {
         string v = Environment.GetEnvironmentVariable("CAINTROLLER_PIPE");
@@ -46,7 +93,7 @@ static class Program
         if (!startTray)
         {
             string resp;
-            if (PipeClient.Send("show", PipeName(), 500, out resp) == 0)
+            if (PipeClient.Send("show", PipeName(), 500, out resp) == 0 && (resp == "OK" || resp == "OK headless"))
             {
                 if (resp == "OK headless")
                     Console.WriteLine("cAIntroller is already running in console mode.");
@@ -60,11 +107,7 @@ static class Program
             Console.Error.WriteLine("ERROR cAIntroller-gui.exe not found");
             return 1;
         }
-        var psi = new ProcessStartInfo(guiExe, string.Join(" ", guiArgs))
-        {
-            UseShellExecute = false
-        };
-        Process.Start(psi);
+        LaunchDetachedNoInherit(guiExe, guiArgs);
         return 0;
     }
 

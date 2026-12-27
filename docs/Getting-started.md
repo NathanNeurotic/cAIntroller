@@ -18,7 +18,7 @@ The second board is needed because Windows does not let programs advertise thems
 
 **3. Turn on the PS2.** Switch off other controllers paired to its BlueRetro, so it is looking for a new one.
 
-**4. Start cAIntroller.** Open **cAIntroller** from the Start Menu, or type `caintroller` in any terminal. Within about 30 seconds the status should show `CONNECTED`. You can minimize or close the window to the system tray and it will keep running in the background.
+**4. Start cAIntroller.** Open **cAIntroller** from the Start Menu, or type `caintroller` in any terminal (if you extracted the portable zip instead, open `cAIntroller-gui.exe` or run `.\caintroller.exe` from that folder). Within about 30 seconds the status should show `CONNECTED`. You can minimize or close the window to the system tray and it will keep running in the background.
 
 Windows may warn that the program is from an unknown publisher, because it is not signed. If you would rather not trust the download, you can [build it yourself](How-it-works.md#build-it-yourself).
 

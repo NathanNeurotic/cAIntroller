@@ -73,6 +73,8 @@ def test_iss_script():
         "ArchitecturesAllowed=x64compatible",
         "ArchitecturesInstallIn64BitMode=x64compatible",
         "ChangesEnvironment=yes",
+        "CloseApplications=yes",
+        "RestartApplications=no",
         "OutputBaseFilename=cAIntroller-setup",
         "cAIntroller-gui.exe",
         "caintroller.exe",
@@ -100,13 +102,12 @@ def test_iss_script():
 
 def test_release_workflow():
     text = WORKFLOW.read_text("utf-8")
-    # Validate YAML syntax if PyYAML is available; otherwise verify structure directly.
     try:
         import yaml
-        data = yaml.safe_load(text)
-        assert "jobs" in data and "package" in data["jobs"] and "release" in data["jobs"]
-    except ImportError:
-        pass
+    except ImportError as exc:
+        raise AssertionError("PyYAML is required to validate release.yml; install with 'pip install pyyaml'") from exc
+    data = yaml.safe_load(text)
+    assert isinstance(data, dict) and "jobs" in data and "package" in data["jobs"] and "release" in data["jobs"]
 
     required = [
         "cAIntroller-setup.exe",
@@ -133,6 +134,9 @@ def test_build_ps1_installer_switch():
     assert "FirmwareDir" in text, "build.ps1 missing -FirmwareDir parameter"
     assert "BlueRetroDir" in text, "build.ps1 missing -BlueRetroDir parameter"
     assert "Write-Warning" in text, "build.ps1 must warn when firmware or blueretro is missing"
+    assert '$stage\\caintroller.exe' in text, "build.ps1 must stage CLI under canonical caintroller.exe name"
+    assert '$stage\\cAIntroller-gui.exe' in text, "build.ps1 must stage GUI under canonical cAIntroller-gui.exe name"
+    assert "boot_app0.bin" in text, "build.ps1 must stage boot_app0.bin in local PlatformIO fallback"
 
 
 def main():
