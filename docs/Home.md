@@ -22,4 +22,4 @@ cAIntroller lets an AI agent, or any script, see and control a real PlayStation 
 
 ## Get help
 
-[Open an issue](https://github.com/NathanNeurotic/cAIntroller/issues) and say what `caintroller.exe status` prints.
+[Open an issue](https://github.com/NathanNeurotic/cAIntroller/issues) and say what `caintroller status` prints.

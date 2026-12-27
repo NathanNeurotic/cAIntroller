@@ -1,9 +1,11 @@
 # Commands
 
-Run these in the cAIntroller folder while `start.cmd` is open.
+When installed with `cAIntroller-setup.exe`, run these from any terminal while cAIntroller is running (in its window, in the system tray, or via `caintroller serve`).
 
 | Command | What it does |
 |---|---|
+| `caintroller` | Opens the cAIntroller window, or restores it from the system tray |
+| `caintroller gui [--tray] [COM5]` | Opens the cAIntroller window (`--tray` starts it minimized to the tray) |
 | `caintroller status` | Shows the connection and your own controllers |
 | `caintroller press BUTTON [MS]` | Presses a button, for 100 ms unless you give a time |
 | `caintroller seq BUTTON BUTTON ...` | Presses several in order |
@@ -12,11 +14,13 @@ Run these in the cAIntroller folder while `start.cmd` is open.
 | `caintroller shot FILE.png` | Saves a picture of the OBS window |
 | `caintroller rumble-on` | Turns on vibration in the BlueRetro. Only needed once |
 | `caintroller rumble-test` | Tests the DualSense's motors without the PS2 |
-| `caintroller serve [COM5]` | Runs the controller. `start.cmd` does this for you |
-| `caintroller stop` | Ends `serve` |
+| `caintroller serve [COM5]` | Runs the controller in the current console without a GUI |
+| `caintroller stop` | Stops the running cAIntroller app or `serve` |
+| `caintroller update [COM5] [FILE.bin]` | Updates the ESP32 board over USB |
 | `caintroller version` | Shows which build you have |
+| `caintroller --help` | Prints this command list |
 
-In PowerShell, type `.\caintroller.exe` instead of `caintroller`.
+If you use the portable zip instead of the installer, run `.\caintroller.exe` from the extracted folder.
 
 ## Buttons
 
@@ -29,7 +33,7 @@ Join buttons with `+` to press them together, such as `press l1+r1`.
 X and Y go from -100 to 100. Negative X is left and negative Y is up. This pushes the left stick fully up for half a second:
 
 ```powershell
-.\caintroller.exe stick l 0 -100 500
+caintroller stick l 0 -100 500
 ```
 
 ## In scripts

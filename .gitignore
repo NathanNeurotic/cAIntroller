@@ -5,3 +5,4 @@
 backup/
 esptool-env/
 /*.png
+.superpowers/

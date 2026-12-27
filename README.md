@@ -9,7 +9,7 @@ Let an AI agent, or any script, see and control a real PlayStation 2 from a Wind
 
 [![Build](https://github.com/NathanNeurotic/cAIntroller/actions/workflows/release.yml/badge.svg)](https://github.com/NathanNeurotic/cAIntroller/actions/workflows/release.yml)
 
-**[Download for Windows](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-windows.zip)** · [Website](https://nathanneurotic.github.io/cAIntroller/) · [Getting started](docs/Getting-started.md) · [Wiki](https://github.com/NathanNeurotic/cAIntroller/wiki)
+**[Download Installer for Windows](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-setup.exe)** · [Portable ZIP](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-windows.zip) · [Website](https://nathanneurotic.github.io/cAIntroller/) · [Getting started](docs/Getting-started.md) · [Wiki](https://github.com/NathanNeurotic/cAIntroller/wiki)
 
 ![cAIntroller](site/assets/banner.png)
 
@@ -26,9 +26,9 @@ Let an AI agent, or any script, see and control a real PlayStation 2 from a Wind
 ## Quick start
 
 1. [Install the firmware](https://nathanneurotic.github.io/cAIntroller/install-firmware.html) on the second board from your browser. This replaces what is on it.
-2. [Download cAIntroller](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-windows.zip), extract it, and open `start.cmd`.
+2. Run [cAIntroller-setup.exe](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-setup.exe) (or extract [cAIntroller-windows.zip](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-windows.zip)), then open **cAIntroller** from the Start Menu or run `caintroller` in any terminal. It can minimize or close to the system tray while keeping the controller bridge running.
 3. Open OBS so it shows the PS2, and do not minimize it.
-4. Tell your agent to read [AGENT-PROMPT.md](AGENT-PROMPT.md) in that folder.
+4. Tell your agent to read [AGENT-PROMPT.md](AGENT-PROMPT.md) in the cAIntroller folder.
 
 [Getting started](docs/Getting-started.md) has the full steps, and [Troubleshooting](docs/Troubleshooting.md) covers common problems.
 

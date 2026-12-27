@@ -7,7 +7,7 @@ agent or script <- caintroller shot <- OBS <- capture card <--------------------
 DualSense vibration <- Windows <- USB serial <- ESP32 <- BLE HID output <- BlueRetro <- PS2
 ```
 
-- **`caintroller.exe`** combines the agent's commands with your own controller and sends the result to the board over USB. It also reads BlueRetro's rumble output and forwards it to the DualSense using Windows HID output reports.
+- **`cAIntroller-gui.exe` and `caintroller.exe`** share the same bridge core: they combine the agent's commands with your own controller and send the result to the board over USB, and read BlueRetro's rumble output to forward it to the DualSense using Windows HID output reports. `cAIntroller-gui.exe` hosts the desktop window and system tray; `caintroller.exe` is the CLI added to your `PATH`.
 - **The ESP32 board** acts as an ordinary Bluetooth Low Energy gamepad and exposes the PID rumble output report that BlueRetro writes.
 - **BlueRetro** pairs with it like any other controller. Its rumble output travels back through the board to Windows, which sends the DualSense USB or Bluetooth output report through the HID interrupt path. Bluetooth controllers are initialized into enhanced report mode first. We also have a [version with a bug fixed](Fixed-BlueRetro.md).
 - **OBS** shows the capture card, and `shot` saves a picture of its window.
@@ -16,10 +16,16 @@ The PC repeats the controller state about 10 times a second. If the board hears 
 
 ## Build it yourself
 
-The PC program uses the C# compiler that comes with Windows:
+The PC programs (`caintroller.exe` and `cAIntroller-gui.exe`) use the C# compiler that comes with Windows:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+To also build `cAIntroller-setup.exe` locally, install Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1 -BuildInstaller
 ```
 
 The firmware uses [PlatformIO](https://platformio.org/install/cli):
