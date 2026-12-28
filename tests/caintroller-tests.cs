@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -148,6 +152,9 @@ static class TestRunner
             int rc = PipeClient.Send("status", pipeName, 3000, out resp);
             AssertEqual(0, rc, "status rc");
             Assert(resp.StartsWith("NO BOARD"), "status starts with NO BOARD, got: " + resp);
+            AssertEqual(0, PipeClient.Send("status mode", pipeName, 3000, out resp), "GUI mode query");
+            AssertEqual("gui", resp, "a window can relaunch after self-update");
+            Assert(!showFired, "mode query keeps a hidden window in the tray");
 
             rc = PipeClient.Send("show", pipeName, 3000, out resp);
             AssertEqual(0, rc, "show rc");
@@ -170,6 +177,8 @@ static class TestRunner
             int rc = PipeClient.Send("show", pipeName2, 3000, out resp);
             AssertEqual(0, rc, "headless show rc");
             AssertEqual("OK headless", resp, "headless show reply");
+            AssertEqual(0, PipeClient.Send("status mode", pipeName2, 3000, out resp), "serve mode query");
+            AssertEqual("headless", resp, "serve must not relaunch as a GUI");
             headlessBridge.Stop();
         }
     }
@@ -663,6 +672,364 @@ static class TestRunner
         }
     }
 
+    class MockHttpServer : IDisposable
+    {
+        readonly TcpListener listener;
+        readonly Dictionary<string, byte[]> routes;
+        volatile bool stopped;
+        public readonly int Port;
+
+        public MockHttpServer(Dictionary<string, byte[]> routes)
+        {
+            this.routes = routes;
+            listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            Port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            new Thread(Serve) { IsBackground = true }.Start();
+        }
+
+        void Serve()
+        {
+            while (!stopped)
+            {
+                try
+                {
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true))
+                    {
+                        string reqLine = reader.ReadLine();
+                        if (string.IsNullOrEmpty(reqLine)) continue;
+                        string path = reqLine.Split(' ')[1];
+                        string h;
+                        while (!string.IsNullOrEmpty(h = reader.ReadLine())) { }
+                        byte[] body;
+                        if (routes.TryGetValue(path, out body))
+                        {
+                            byte[] hdr = Encoding.ASCII.GetBytes(
+                                "HTTP/1.1 200 OK\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+                            stream.Write(hdr, 0, hdr.Length);
+                            stream.Write(body, 0, body.Length);
+                        }
+                        else
+                        {
+                            byte[] hdr = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            stream.Write(hdr, 0, hdr.Length);
+                        }
+                    }
+                }
+                catch { if (stopped) break; }
+            }
+        }
+
+        public void Dispose()
+        {
+            stopped = true;
+            try { listener.Stop(); } catch { }
+        }
+    }
+
+    static void TestParseBuildNumberAndUpdateComparison()
+    {
+        AssertEqual(31, AppUpdater.ParseBuildNumber("build 31 (abc1234)"), "parse build 31");
+        AssertEqual(42, AppUpdater.ParseBuildNumber("cAIntroller rolling, build 42"), "parse rolling build 42");
+        AssertEqual(0, AppUpdater.ParseBuildNumber("local build"), "local build is 0");
+        AssertEqual(0, AppUpdater.ParseBuildNumber(""), "empty is 0");
+
+        AssertEqual(true, AppUpdater.IsUpdateAvailable("build 31 (abc)", 32, false), "32 > 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("build 31 (abc)", 31, false), "31 == 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("build 31 (abc)", 30, false), "30 < 31");
+        AssertEqual(false, AppUpdater.IsUpdateAvailable("local build", 99, false), "local build skipped without force");
+        AssertEqual(true, AppUpdater.IsUpdateAvailable("local build", 99, true), "local build updated with force");
+    }
+
+    static void TestParseReleaseJsonAndSha256()
+    {
+        string json = "{\"name\":\"cAIntroller rolling, build 44\",\"body\":\"The board firmware changed in this build.\",\"html_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/tag/rolling\",\"assets\":["
+            + "{\"name\":\"cAIntroller-setup.exe\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe\"},"
+            + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe.sha256\"}"
+            + "]}";
+        var info = AppUpdater.ParseReleaseJson(json);
+        AssertEqual(44, info.BuildNumber, "parsed build 44");
+        AssertEqual(true, info.FirmwareChanged, "firmware changed flag");
+        AssertEqual(null, info.SetupDigest, "an installer without a digest cannot be offered");
+
+        string hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        AssertEqual(hex64, AppUpdater.ParseExpectedSha256(hex64.ToUpperInvariant() + "  cAIntroller-setup.exe\n", "cAIntroller-setup.exe"), "valid sha256");
+
+        bool threw = false;
+        try { AppUpdater.ParseExpectedSha256("notahash  cAIntroller-setup.exe", "cAIntroller-setup.exe"); } catch { threw = true; }
+        AssertEqual(true, threw, "rejects malformed sha256");
+
+        threw = false;
+        try { AppUpdater.ParseExpectedSha256(hex64 + "  other-file.exe", "cAIntroller-setup.exe"); } catch { threw = true; }
+        AssertEqual(true, threw, "rejects mismatched filename");
+    }
+
+    static void TestDownloadAndVerifyInstallerEndToEnd()
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("MZ-mock-installer-bytes-for-sha256-test");
+        string goodHash;
+        using (var sha = SHA256.Create())
+            goodHash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        {
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            string releaseJson = "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"ok\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":["
+                + "{\"name\":\"cAIntroller-setup.exe\",\"digest\":\"sha256:" + goodHash + "\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe\"},"
+                + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe.sha256\"}"
+                + "]}";
+            routes["/release"] = Encoding.UTF8.GetBytes(releaseJson);
+            routes["/cAIntroller-setup.exe"] = payload;
+            routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(goodHash + "  cAIntroller-setup.exe\n");
+
+            string prev = Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL");
+            Environment.SetEnvironmentVariable("CAINTROLLER_UPDATE_URL", baseUrl + "/release");
+            try
+            {
+                var info = AppUpdater.FetchLatestRelease(3000);
+                AssertEqual(999, info.BuildNumber, "fetched build 999");
+                string downloaded = AppUpdater.DownloadAndVerifyInstaller(info, null);
+                try
+                {
+                    Assert(File.Exists(downloaded), "verified installer exists");
+                    AssertEqual(payload.Length, (int)new FileInfo(downloaded).Length, "exact payload size");
+                }
+                finally { try { File.Delete(downloaded); } catch { } }
+
+                // Mismatched payload must throw and leave no temp file behind.
+                routes["/cAIntroller-setup.exe"] = Encoding.UTF8.GetBytes("corrupted mock setup");
+                string[] before = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+                bool mismatchThrew = false;
+                try { AppUpdater.DownloadAndVerifyInstaller(info, null); }
+                catch (Exception ex) { mismatchThrew = ex.Message.Contains("SHA-256 verification failed"); }
+                AssertEqual(true, mismatchThrew, "mismatched sha256 throws");
+                string[] after = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+                AssertEqual(before.Length, after.Length, "temp file cleaned up after hash mismatch");
+
+                // A new build can replace both rolling URLs while the tray stays open.
+                byte[] next = Encoding.UTF8.GetBytes("newer mock setup");
+                routes["/cAIntroller-setup.exe"] = next;
+                using (var sha = SHA256.Create())
+                    routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(
+                        BitConverter.ToString(sha.ComputeHash(next)).Replace("-", "") + "  cAIntroller-setup.exe\n");
+                bool stale = false;
+                try { File.Delete(AppUpdater.DownloadAndVerifyInstaller(info)); }
+                catch (Exception ex) { stale = ex.Message.Contains("changed"); }
+                Assert(stale, "refuse a different build with a valid matching checksum");
+            }
+            finally { Environment.SetEnvironmentVariable("CAINTROLLER_UPDATE_URL", prev); }
+        }
+    }
+
+    static void TestCliSelfUpdateCheckAgainstMockServer()
+    {
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        {
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            routes["/release"] = Encoding.UTF8.GetBytes(
+                "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"no firmware change\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":[]}");
+            var env = new Dictionary<string, string> { { "CAINTROLLER_UPDATE_URL", baseUrl + "/release" } };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "self-update --check", env, out so, out se);
+            AssertEqual(0, rc, "self-update --check exit 0, err=" + se);
+            Assert(so.Contains("build 999"), "prints remote build 999, got: " + so);
+            foreach (string flags in new[] { "--chek", "--check --force", "--help" })
+            {
+                rc = RunExe(TestCliExe(), "self-update " + flags, env, out so, out se);
+                Assert(rc != 0 && se.Contains("Usage"), "reject invalid self-update options: " + flags + " got: " + so + se);
+            }
+            routes["/release"] = Encoding.UTF8.GetBytes("{\"name\":\"rolling\"}");
+            rc = RunExe(TestCliExe(), "self-update --check", env, out so, out se);
+            Assert(rc != 0 && se.Contains("build number"), "missing build number is an error");
+        }
+    }
+
+    static void TestInstallerArgsAndComPortValidation()
+    {
+        AssertEqual(true, AppUpdater.IsValidComPort("COM5"), "COM5 valid");
+        AssertEqual(true, AppUpdater.IsValidComPort("com12"), "com12 valid");
+        AssertEqual(false, AppUpdater.IsValidComPort("COMBO.BIN"), "COMBO.BIN invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort("COM5 /evil"), "COM5 with extra args invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort("Auto"), "Auto invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort(""), "empty invalid");
+
+        string headless = string.Join(" ", AppUpdater.BuildInstallerArgs(false, false, "COM5"));
+        Assert(!headless.Contains("/RELAUNCH") && !headless.Contains("/PORT="), "headless omits relaunch and port: " + headless);
+
+        string guiPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, false, "com5"));
+        Assert(guiPort.Contains("/RELAUNCH") && !guiPort.Contains("/TRAY") && guiPort.Contains("/PORT=COM5"), "gui normal with port: " + guiPort);
+
+        string trayPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, true, "COM12"));
+        Assert(trayPort.Contains("/RELAUNCH") && trayPort.Contains("/TRAY") && trayPort.Contains("/PORT=COM12"), "gui tray with port: " + trayPort);
+
+        string guiBadPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, false, "COM5 /evil"));
+        Assert(guiBadPort.Contains("/RELAUNCH") && !guiBadPort.Contains("/PORT="), "invalid port omitted: " + guiBadPort);
+    }
+
+    static void TestCleanupStaleInstallers()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "caintroller-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string oldSetup = Path.Combine(dir, "cAIntroller-setup-old.exe");
+            string freshSetup = Path.Combine(dir, "cAIntroller-setup-fresh.exe");
+            string otherExe = Path.Combine(dir, "other.exe");
+            File.WriteAllText(oldSetup, "old");
+            File.WriteAllText(freshSetup, "fresh");
+            File.WriteAllText(otherExe, "other");
+            File.SetLastWriteTimeUtc(oldSetup, DateTime.UtcNow.AddHours(-1));
+            File.SetLastWriteTimeUtc(otherExe, DateTime.UtcNow.AddHours(-1));
+
+            AppUpdater.CleanupStaleInstallers(dir, TimeSpan.FromMinutes(10));
+            AssertEqual(false, File.Exists(oldSetup), "stale setup deleted");
+            AssertEqual(true, File.Exists(freshSetup), "fresh setup kept");
+            AssertEqual(true, File.Exists(otherExe), "unrelated exe kept");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    static void TestQueryRunningModeAndBusyRetry()
+    {
+        string stoppedPipe = "caintroller-stopped-" + Guid.NewGuid().ToString("N");
+        string stoppedMutex = @"Local\cAIntroller-Stopped-" + Guid.NewGuid().ToString("N");
+        AssertEqual("stopped", BridgeCore.QueryRunningMode(stoppedPipe, stoppedMutex), "no mutex returns stopped");
+
+        string guiPipe = "caintroller-qgui-" + Guid.NewGuid().ToString("N");
+        string guiMutex = @"Local\cAIntroller-QGui-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(guiPipe, guiMutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire gui mutex");
+            bridge.Start("COM999");
+            AssertEqual("gui", BridgeCore.QueryRunningMode(guiPipe, guiMutex), "gui mode detected");
+            bridge.Stop();
+        }
+
+        string hlPipe = "caintroller-qhl-" + Guid.NewGuid().ToString("N");
+        string hlMutex = @"Local\cAIntroller-QHl-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(hlPipe, hlMutex, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire headless mutex");
+            bridge.Start("COM999");
+            AssertEqual("headless", BridgeCore.QueryRunningMode(hlPipe, hlMutex), "headless mode detected");
+            bridge.Stop();
+        }
+
+        // Legacy bridge returning ordinary status text for "status mode" must yield "unknown".
+        string oldPipe = "caintroller-qold-" + Guid.NewGuid().ToString("N");
+        string oldMutexName = @"Local\cAIntroller-QOld-" + Guid.NewGuid().ToString("N");
+        var oldReady = new ManualResetEventSlim(false);
+        using (var held = new Mutex(true, oldMutexName))
+        {
+            var srv = new Thread(() =>
+            {
+                using (var pipe = new NamedPipeServerStream(oldPipe, PipeDirection.InOut, 1))
+                {
+                    oldReady.Set();
+                    pipe.WaitForConnection();
+                    var rd = new StreamReader(pipe);
+                    var wr = new StreamWriter(pipe);
+                    rd.ReadLine();
+                    wr.WriteLine("NO BOARD, your controllers: none");
+                    wr.Flush();
+                    pipe.WaitForPipeDrain();
+                }
+            });
+            srv.Start();
+            AssertEqual(true, oldReady.Wait(2000), "legacy mock pipe ready");
+            AssertEqual("unknown", BridgeCore.QueryRunningMode(oldPipe, oldMutexName, attempts: 2, timeoutMs: 500, retryDelayMs: 50), "legacy status reply returns unknown");
+            srv.Join(2000);
+            held.ReleaseMutex();
+        }
+
+        // Busy pipe dropping first connection should retry and succeed on second attempt.
+        string busyPipe = "caintroller-qbusy-" + Guid.NewGuid().ToString("N");
+        string busyMutexName = @"Local\cAIntroller-QBusy-" + Guid.NewGuid().ToString("N");
+        var busyReady = new ManualResetEventSlim(false);
+        using (var held = new Mutex(true, busyMutexName))
+        {
+            var srv = new Thread(() =>
+            {
+                using (var pipe1 = new NamedPipeServerStream(busyPipe, PipeDirection.InOut, 1))
+                {
+                    busyReady.Set();
+                    pipe1.WaitForConnection();
+                    // Drop first connection without writing a reply to simulate transient error/busy.
+                }
+                using (var pipe2 = new NamedPipeServerStream(busyPipe, PipeDirection.InOut, 1))
+                {
+                    pipe2.WaitForConnection();
+                    var rd = new StreamReader(pipe2);
+                    var wr = new StreamWriter(pipe2);
+                    rd.ReadLine();
+                    wr.WriteLine("gui");
+                    wr.Flush();
+                    pipe2.WaitForPipeDrain();
+                }
+            });
+            srv.Start();
+            AssertEqual(true, busyReady.Wait(2000), "busy mock pipe ready");
+            AssertEqual("gui", BridgeCore.QueryRunningMode(busyPipe, busyMutexName, attempts: 3, timeoutMs: 500, retryDelayMs: 50), "retry succeeds on second attempt");
+            srv.Join(2000);
+            held.ReleaseMutex();
+        }
+    }
+
+    static void TestCliSelfUpdateCancelledStopAbortsAndCleansTemp()
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("MZ-mock-installer-for-cancel-stop");
+        string goodHash;
+        using (var sha = SHA256.Create())
+            goodHash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+
+        string pipe = "caintroller-su-cancel-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-SuCancel-" + Guid.NewGuid().ToString("N");
+
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        using (var bridge = new BridgeCore(pipe, mutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire bridge mutex");
+            bridge.OnStopRequested = () => false;
+            bridge.Start("COM999");
+
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            routes["/release"] = Encoding.UTF8.GetBytes(
+                "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"ok\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":["
+                + "{\"name\":\"cAIntroller-setup.exe\",\"digest\":\"sha256:" + goodHash + "\"},"
+                + "{\"name\":\"cAIntroller-setup.exe.sha256\"}"
+                + "]}");
+            routes["/cAIntroller-setup.exe"] = payload;
+            routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(goodHash + "  cAIntroller-setup.exe\n");
+
+            string[] before = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+            var env = new Dictionary<string, string> {
+                { "CAINTROLLER_UPDATE_URL", baseUrl + "/release" },
+                { "CAINTROLLER_PIPE", pipe },
+                { "CAINTROLLER_MUTEX", mutex }
+            };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "self-update --force", env, out so, out se);
+            Assert(rc != 0, "cancelled stop must abort self-update");
+            Assert(se.Contains("could not stop") && se.Contains("stop cancelled"), "error reports cancelled stop, got: " + se);
+
+            string[] after = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+            AssertEqual(before.Length, after.Length, "downloaded temp installer cleaned up on cancelled stop");
+
+            string statusResp;
+            AssertEqual(0, PipeClient.Send("status", pipe, 2000, out statusResp), "bridge still running after cancelled stop");
+            bridge.OnStopRequested = () => true;
+            bridge.Stop();
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -686,6 +1053,14 @@ static class TestRunner
         Run("TestCliUpdatePortParsingCaseInsensitive", TestCliUpdatePortParsingCaseInsensitive);
         Run("TestCliBareLaunchDoesNotBlockRedirectedStdout", TestCliBareLaunchDoesNotBlockRedirectedStdout);
         Run("TestPipeStopCancelsWithoutKillingBridge", TestPipeStopCancelsWithoutKillingBridge);
+        Run("TestParseBuildNumberAndUpdateComparison", TestParseBuildNumberAndUpdateComparison);
+        Run("TestParseReleaseJsonAndSha256", TestParseReleaseJsonAndSha256);
+        Run("TestDownloadAndVerifyInstallerEndToEnd", TestDownloadAndVerifyInstallerEndToEnd);
+        Run("TestCliSelfUpdateCheckAgainstMockServer", TestCliSelfUpdateCheckAgainstMockServer);
+        Run("TestInstallerArgsAndComPortValidation", TestInstallerArgsAndComPortValidation);
+        Run("TestCleanupStaleInstallers", TestCleanupStaleInstallers);
+        Run("TestQueryRunningModeAndBusyRetry", TestQueryRunningModeAndBusyRetry);
+        Run("TestCliSelfUpdateCancelledStopAbortsAndCleansTemp", TestCliSelfUpdateCancelledStopAbortsAndCleansTemp);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

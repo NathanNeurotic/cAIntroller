@@ -90,6 +90,16 @@ def test_iss_script():
         "Length(Result) > 3",
         "%localappdata%",
         "Found: Boolean",
+        "ShouldRelaunchNormal",
+        "ShouldRelaunchInTray",
+        "/RELAUNCH",
+        "/TRAY",
+        "/port=",
+        "RelaunchInTrayParams",
+        "RelaunchNormalParams",
+        "GetRelaunchPort",
+        "IsValidComPort",
+        "skipifnotsilent",
         "RegWriteExpandStringValue",
         r"Software\Microsoft\Windows\CurrentVersion\Run",
         "RegDeleteValue",
@@ -97,6 +107,8 @@ def test_iss_script():
     for token in required:
         assert token in text, f"installer/cAIntroller.iss missing required token: {token}"
     assert "InitializeUninstall" not in text, "uninstall must not stop running app before confirmation"
+    prepare = text.split("function PrepareToInstall", 1)[1].split("\nend;", 1)[0]
+    assert "CheckForMutexes" in prepare.split("StopRunningInstance", 1)[1], "cancelled stop must block installation"
     assert "VersionInfoVersion=" not in text, "do not set numeric VersionInfoVersion from rolling string"
 
 
@@ -125,6 +137,8 @@ def test_release_workflow():
         assert token in text, f".github/workflows/release.yml missing required token: {token}"
     assert "Copy-Item docs $d/docs -Recurse" not in text, "must not recursively copy docs/superpowers into package"
     assert "docs/*.md" in text and "docs/screen.png" in text, "must explicitly copy docs/*.md and docs/screen.png"
+    assert text.index("gh release edit rolling --draft=true") < text.index("gh release upload rolling package/* --clobber"), \
+        "must hide rolling release as draft before uploading new assets"
 
 
 def test_build_ps1_installer_switch():

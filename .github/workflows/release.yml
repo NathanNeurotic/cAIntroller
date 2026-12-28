@@ -207,14 +207,14 @@ jobs:
           git tag -f rolling
           git push -f origin refs/tags/rolling
           if gh release view rolling >/dev/null 2>&1; then
+            # Switch to draft before replacing assets and title so clients never observe
+            # an old release title paired with new assets, and so publishing refreshes the date.
+            gh release edit rolling --draft=true
             gh release upload rolling package/* --clobber
             gh release edit rolling --title "$title" --notes-file notes.md
           else
             gh release create rolling package/* --verify-tag --draft --title "$title" --notes-file notes.md
           fi
-          # GitHub only sets a release's date when a draft is published, so switch to draft here
-          # and publish again in the next step.
-          gh release edit rolling --draft=true || echo "::warning::Could not switch the release to draft, so its date may be out of date"
       # The release is hidden while it is a draft, so this runs even if the build is cancelled.
       - name: Publish the rolling release
         if: always()

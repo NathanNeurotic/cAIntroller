@@ -8,6 +8,7 @@ New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
 try {
     $refs = @(
+        "/define:CAINTROLLER_TESTS",
         "/r:$md\Windows.Foundation.winmd",
         "/r:$md\Windows.Devices.winmd",
         "/r:$fw\System.Runtime.dll",
@@ -17,6 +18,7 @@ try {
         "/r:System.dll",
         "/r:System.Core.dll",
         "/r:System.Drawing.dll",
+        "/r:System.Runtime.Serialization.dll",
         "/r:System.Windows.Forms.dll"
     )
 

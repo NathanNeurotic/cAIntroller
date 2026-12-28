@@ -31,7 +31,7 @@ static class GuiProgram
         Application.SetCompatibleTextRenderingDefault(false);
 
         bool startInTray = args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
-        string portOverride = args.FirstOrDefault(a => a.StartsWith("COM", StringComparison.OrdinalIgnoreCase));
+        string portOverride = args.FirstOrDefault(a => AppUpdater.IsValidComPort(a));
 
         string pipeName = EnvOrDefault("CAINTROLLER_PIPE", BridgeCore.DefaultPipeName);
         string mutexName = EnvOrDefault("CAINTROLLER_MUTEX", BridgeCore.DefaultMutexName);
@@ -51,7 +51,7 @@ static class GuiProgram
 
             var settings = AppSettings.Load();
             string effectivePort = !string.IsNullOrWhiteSpace(portOverride) ? portOverride : settings.ComPort;
-            using (var form = new MainForm(bridge, settings, effectivePort, startInTray))
+            using (var form = new MainForm(bridge, settings, effectivePort, startInTray, portOverride))
             {
                 Application.Run(form);
             }
@@ -77,6 +77,7 @@ sealed class MainForm : Form
     Button rumbleTestBtn;
     Button rumbleOnBtn;
     Button updateBoardBtn;
+    Button checkUpdateBtn;
     Button openFolderBtn;
     CheckBox closeToTrayChk;
     CheckBox minimizeToTrayChk;
@@ -88,21 +89,26 @@ sealed class MainForm : Form
 
     NotifyIcon trayIcon;
     ToolStripMenuItem trayStatusItem;
+    ToolStripMenuItem trayUpdateItem;
     System.Windows.Forms.Timer uiTimer;
 
+    ReleaseInfo availableUpdate;
+    string sessionPortOverride;
     bool trayAvailable;
     bool allowVisible;
     bool allowClose;
     bool updatingControls;
     bool busyAction;
+    bool checkingUpdates;
     volatile bool flashingFirmware;
     volatile bool stateDirty = true;
 
-    public MainForm(BridgeCore bridge, AppSettings settings, string initialPort, bool startInTray)
+    public MainForm(BridgeCore bridge, AppSettings settings, string initialPort, bool startInTray, string portOverride = null)
     {
         this.bridge = bridge;
         this.settings = settings;
         this.allowVisible = !startInTray;
+        this.sessionPortOverride = AppUpdater.IsValidComPort(portOverride) ? portOverride.Trim().ToUpperInvariant() : null;
 
         Icon appIcon = LoadAppIcon();
         Text = "cAIntroller";
@@ -131,6 +137,13 @@ sealed class MainForm : Form
         if (!IsHandleCreated) CreateHandle();
         bridge.Start(initialPort);
         RefreshStatusUi();
+        new Thread(() =>
+        {
+            Thread.Sleep(5000);
+            AppUpdater.CleanupStaleInstallers(minAge: TimeSpan.FromSeconds(5));
+        }) { IsBackground = true }.Start();
+        if (AppUpdater.ParseBuildNumber(AppMeta.Version()) > 0)
+            CheckForUpdatesAsync(userInitiated: false);
     }
 
     static Icon LoadAppIcon()
@@ -204,6 +217,9 @@ sealed class MainForm : Form
         updateBoardBtn = new Button { Text = "Update Board...", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
         updateBoardBtn.Click += (s, e) => StartBoardUpdate();
 
+        checkUpdateBtn = new Button { Text = "Check for Updates", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
+        checkUpdateBtn.Click += (s, e) => OnUpdateButtonClick();
+
         openFolderBtn = new Button { Text = "Open Folder", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
         openFolderBtn.Click += (s, e) =>
         {
@@ -214,6 +230,7 @@ sealed class MainForm : Form
         actionsRow.Controls.Add(rumbleTestBtn);
         actionsRow.Controls.Add(rumbleOnBtn);
         actionsRow.Controls.Add(updateBoardBtn);
+        actionsRow.Controls.Add(checkUpdateBtn);
         actionsRow.Controls.Add(openFolderBtn);
         root.Controls.Add(actionsRow, 0, 1);
 
@@ -296,12 +313,14 @@ sealed class MainForm : Form
                 Font = new Font(menu.Font, FontStyle.Bold)
             };
             var rumbleItem = new ToolStripMenuItem("Rumble Test", null, (s, e) => RunAsyncAction("Rumble Test", () => bridge.RunRumbleTest()));
+            trayUpdateItem = new ToolStripMenuItem("Check for Updates", null, (s, e) => OnUpdateButtonClick());
             var quitItem = new ToolStripMenuItem("Quit", null, (s, e) => QuitCleanly());
 
             menu.Items.Add(trayStatusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(openItem);
             menu.Items.Add(rumbleItem);
+            menu.Items.Add(trayUpdateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(quitItem);
 
@@ -374,6 +393,7 @@ sealed class MainForm : Form
     void OnPortSelectionChanged()
     {
         if (updatingControls || portCombo.SelectedItem == null) return;
+        sessionPortOverride = null;
         string chosen = portCombo.SelectedItem.ToString();
         settings.ComPort = chosen;
         try { settings.Save(); } catch { }
@@ -410,11 +430,14 @@ sealed class MainForm : Form
         logQueue.Enqueue(DateTime.Now.ToString("HH:mm:ss.fff ") + msg);
     }
 
-    void RunAsyncAction(string label, Func<string> action)
+    void RunAsyncAction(string label, Func<string> action, bool alreadyBusy = false)
     {
-        if (busyAction) return;
-        busyAction = true;
-        SetActionButtonsEnabled();
+        if (!alreadyBusy)
+        {
+            if (busyAction) return;
+            busyAction = true;
+            SetActionButtonsEnabled();
+        }
         EnqueueLocalLog(label + "...");
         new Thread(() =>
         {
@@ -433,67 +456,197 @@ sealed class MainForm : Form
     void StartBoardUpdate()
     {
         if (busyAction) return;
-        string defaultFw = AppMeta.DefaultFirmwarePath();
-        string chosenFile = null;
-        if (File.Exists(defaultFw))
-        {
-            var r = MessageBox.Show(
-                this,
-                "Update the ESP32 board using the bundled firmware?\n\n" + defaultFw + "\n\nClick Yes to use this file, No to pick another .bin file, or Cancel to abort.",
-                "Update Board",
-                MessageBoxButtons.YesNoCancel,
-                MessageBoxIcon.Question);
-            if (r == DialogResult.Cancel) return;
-            if (r == DialogResult.Yes) chosenFile = defaultFw;
-        }
-
-        if (chosenFile == null)
-        {
-            using (var dlg = new OpenFileDialog
-            {
-                Title = "Select ESP32 firmware (.bin)",
-                Filter = "Firmware files (*.bin)|*.bin|All files (*.*)|*.*",
-                InitialDirectory = Directory.Exists(Path.GetDirectoryName(defaultFw)) ? Path.GetDirectoryName(defaultFw) : AppMeta.InstallDir()
-            })
-            {
-                if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                chosenFile = dlg.FileName;
-            }
-        }
-
-        string selectedPort = portCombo.SelectedItem as string;
-        if (string.IsNullOrWhiteSpace(selectedPort) || selectedPort.Equals("Auto", StringComparison.OrdinalIgnoreCase))
-            selectedPort = bridge.ActivePort;
-
         busyAction = true;
         SetActionButtonsEnabled();
-        EnqueueLocalLog("Starting board firmware update...");
+        bool started = false;
+        try
+        {
+            string defaultFw = AppMeta.DefaultFirmwarePath();
+            string chosenFile = null;
+            if (File.Exists(defaultFw))
+            {
+                var r = MessageBox.Show(
+                    this,
+                    "Update the ESP32 board using the bundled firmware?\n\n" + defaultFw + "\n\nClick Yes to use this file, No to pick another .bin file, or Cancel to abort.",
+                    "Update Board",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+                if (r == DialogResult.Cancel) return;
+                if (r == DialogResult.Yes) chosenFile = defaultFw;
+            }
+
+            if (chosenFile == null)
+            {
+                using (var dlg = new OpenFileDialog
+                {
+                    Title = "Select ESP32 firmware (.bin)",
+                    Filter = "Firmware files (*.bin)|*.bin|All files (*.*)|*.*",
+                    InitialDirectory = Directory.Exists(Path.GetDirectoryName(defaultFw)) ? Path.GetDirectoryName(defaultFw) : AppMeta.InstallDir()
+                })
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    chosenFile = dlg.FileName;
+                }
+            }
+
+            string selectedPort = portCombo.SelectedItem as string;
+            if (string.IsNullOrWhiteSpace(selectedPort) || selectedPort.Equals("Auto", StringComparison.OrdinalIgnoreCase))
+                selectedPort = bridge.ActivePort;
+
+            EnqueueLocalLog("Starting board firmware update...");
+
+            new Thread(() =>
+            {
+                flashingFirmware = true;
+                bridge.PauseBoard();
+                try
+                {
+                    BoardUpdater.Update(selectedPort, chosenFile, msg => EnqueueLocalLog("update: " + msg));
+                    EnqueueLocalLog("Board firmware update finished.");
+                }
+                catch (Exception ex)
+                {
+                    EnqueueLocalLog("update ERROR: " + ex.GetBaseException().Message);
+                }
+                finally
+                {
+                    flashingFirmware = false;
+                    bridge.ResumeBoard();
+                    InvokeSafe(() =>
+                    {
+                        busyAction = false;
+                        stateDirty = true;
+                        SetActionButtonsEnabled();
+                    });
+                }
+            }) { IsBackground = true }.Start();
+            started = true;
+        }
+        finally
+        {
+            if (!started)
+            {
+                busyAction = false;
+                SetActionButtonsEnabled();
+            }
+        }
+    }
+
+    void OnUpdateButtonClick()
+    {
+        if (busyAction || checkingUpdates) return;
+        if (availableUpdate == null) CheckForUpdatesAsync(userInitiated: true);
+        else ApplyUpdate(availableUpdate, confirm: false);
+    }
+
+    void SetUpdateOffer(ReleaseInfo info)
+    {
+        availableUpdate = info;
+        checkUpdateBtn.Text = info == null ? "Check for Updates" : "Update to build " + info.BuildNumber;
+        if (trayUpdateItem != null) trayUpdateItem.Text = checkUpdateBtn.Text;
+    }
+
+    void CheckForUpdatesAsync(bool userInitiated)
+    {
+        checkingUpdates = true;
+        SetActionButtonsEnabled();
+        if (userInitiated) EnqueueLocalLog("Checking for updates...");
 
         new Thread(() =>
         {
-            flashingFirmware = true;
-            bridge.PauseBoard();
-            try
+            ReleaseInfo info = null;
+            string error = null;
+            try { info = AppUpdater.FetchLatestRelease(); }
+            catch (Exception ex) { error = ex.GetBaseException().Message; }
+
+            InvokeSafe(() =>
             {
-                BoardUpdater.Update(selectedPort, chosenFile, msg => EnqueueLocalLog("update: " + msg));
-                EnqueueLocalLog("Board firmware update finished.");
-            }
-            catch (Exception ex)
-            {
-                EnqueueLocalLog("update ERROR: " + ex.GetBaseException().Message);
-            }
-            finally
-            {
-                flashingFirmware = false;
-                bridge.ResumeBoard();
-                InvokeSafe(() =>
+                checkingUpdates = false;
+                SetActionButtonsEnabled();
+                if (error != null)
                 {
-                    busyAction = false;
-                    stateDirty = true;
-                    SetActionButtonsEnabled();
-                });
-            }
+                    if (userInitiated) EnqueueLocalLog("Update check failed: " + error);
+                    return;
+                }
+
+                string current = AppMeta.Version();
+                if (!AppUpdater.IsUpdateAvailable(current, info.BuildNumber))
+                {
+                    if (userInitiated)
+                        EnqueueLocalLog(AppUpdater.ParseBuildNumber(current) == 0
+                            ? "Running local build (" + current + "). Latest release is " + info.Name + "."
+                            : "cAIntroller is up to date (" + current + ").");
+                    return;
+                }
+
+                SetUpdateOffer(info);
+                EnqueueLocalLog("Update available: " + info.Name + " (current: " + current + ")");
+                if (info.FirmwareChanged)
+                    EnqueueLocalLog("Board firmware also changed. Click Update Board after updating.");
+
+                if (userInitiated && !busyAction) ApplyUpdate(info, confirm: true);
+                else if (!Visible && trayIcon != null)
+                {
+                    try { trayIcon.ShowBalloonTip(4000, "cAIntroller update available",
+                        info.Name + " is ready. Open cAIntroller to update.", ToolTipIcon.Info); }
+                    catch { }
+                }
+            });
         }) { IsBackground = true }.Start();
+    }
+
+    void ApplyUpdate(ReleaseInfo info, bool confirm)
+    {
+        if (busyAction) return;
+        if (String.IsNullOrEmpty(info.SetupDigest))
+        {
+            SetUpdateOffer(null);
+            EnqueueLocalLog("Installer or checksum unavailable. Opening the release page.");
+            try { Process.Start(AppUpdater.ReleasePage); } catch { }
+            return;
+        }
+
+        busyAction = true;
+        SetActionButtonsEnabled();
+        bool started = false;
+        try
+        {
+            if (!AppUpdater.IsInstalledCopy())
+            {
+                var choice = MessageBox.Show(this,
+                    "Install " + info.Name + " separately? Your portable copy will be unchanged.\n\nChoose No to open the release page for the portable zip.",
+                    "Update cAIntroller", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (choice == DialogResult.No)
+                {
+                    try { Process.Start(AppUpdater.ReleasePage); } catch { }
+                }
+                if (choice != DialogResult.Yes) return;
+            }
+            else if (confirm && MessageBox.Show(this, "Download and install " + info.Name + " now?",
+                         "Update Available", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            bool wasHidden = !Visible;
+            string portToRelaunch = sessionPortOverride;
+            SetUpdateOffer(null); // A failed download must allow a fresh check of the rolling release.
+            RunAsyncAction("Updating to " + info.Name, () =>
+            {
+                string exe = AppUpdater.DownloadAndVerifyInstaller(info, EnqueueLocalLog);
+                AppUpdater.LaunchInstallerDetached(exe, relaunchGui: true, startInTray: wasHidden, comPort: portToRelaunch);
+                // On first install there may be no installed CLI to stop the portable bridge.
+                InvokeSafe(FinishQuitAfterStop);
+                return "installer started";
+            }, alreadyBusy: true);
+            started = true;
+        }
+        finally
+        {
+            if (!started)
+            {
+                busyAction = false;
+                SetActionButtonsEnabled();
+            }
+        }
     }
 
     void SetActionButtonsEnabled()
@@ -501,6 +654,8 @@ sealed class MainForm : Form
         rumbleTestBtn.Enabled = !busyAction;
         rumbleOnBtn.Enabled = !busyAction && bridge.Link == "CONNECTED";
         updateBoardBtn.Enabled = !busyAction;
+        checkUpdateBtn.Enabled = !busyAction && !checkingUpdates;
+        if (trayUpdateItem != null) trayUpdateItem.Enabled = checkUpdateBtn.Enabled;
         portCombo.Enabled = !busyAction;
         refreshPortsBtn.Enabled = !busyAction;
     }

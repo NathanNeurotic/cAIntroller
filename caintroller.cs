@@ -2,59 +2,11 @@
 // merging in the person's own controller, and capturing the OBS window.
 // Build with build.ps1 (uses the C# compiler included with Windows).
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 
 static class Program
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct STARTUPINFO
-    {
-        public int cb;
-        public string lpReserved, lpDesktop, lpTitle;
-        public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
-        public short wShowWindow, cbReserved2;
-        public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct PROCESS_INFORMATION
-    {
-        public IntPtr hProcess, hThread;
-        public int dwProcessId, dwThreadId;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool CreateProcessW(
-        string lpApplicationName,
-        string lpCommandLine,
-        IntPtr lpProcessAttributes,
-        IntPtr lpThreadAttributes,
-        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
-        uint dwCreationFlags,
-        IntPtr lpEnvironment,
-        string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo,
-        out PROCESS_INFORMATION lpProcessInformation);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool CloseHandle(IntPtr hObject);
-
-    static void LaunchDetachedNoInherit(string exePath, string[] args)
-    {
-        string argStr = args != null && args.Length > 0 ? " " + string.Join(" ", args) : "";
-        string cmdLine = "\"" + exePath + "\"" + argStr;
-        var si = new STARTUPINFO { cb = Marshal.SizeOf(typeof(STARTUPINFO)) };
-        PROCESS_INFORMATION pi;
-        if (!CreateProcessW(exePath, cmdLine, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref si, out pi))
-            throw new Exception("failed to launch " + Path.GetFileName(exePath) + " (win32 error " + Marshal.GetLastWin32Error() + ")");
-        if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
-        if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
-    }
     static string PipeName()
     {
         string v = Environment.GetEnvironmentVariable("CAINTROLLER_PIPE");
@@ -78,6 +30,7 @@ static class Program
             if (cmd == "serve") return Serve(args.Length > 1 ? args[1] : null);
             if (cmd == "version") { Console.WriteLine("cAIntroller " + AppMeta.Version()); return 0; }
             if (cmd == "update") return UpdateBoard(args.Skip(1).ToArray());
+            if (cmd == "self-update") return SelfUpdate(args.Skip(1).ToArray());
             if (cmd == "shot") return ScreenShot.CaptureObs(args.Length > 1 ? args[1] : "ps2.png");
             string resp;
             int rc = PipeClient.Send(string.Join(" ", args), PipeName(), 3000, out resp);
@@ -107,7 +60,67 @@ static class Program
             Console.Error.WriteLine("ERROR cAIntroller-gui.exe not found");
             return 1;
         }
-        LaunchDetachedNoInherit(guiExe, guiArgs);
+        ProcessLauncher.LaunchDetachedNoInherit(guiExe, guiArgs);
+        return 0;
+    }
+
+    static int SelfUpdate(string[] a)
+    {
+        string flag = a.Length == 0 ? "" : a[0].ToLowerInvariant();
+        if (a.Length > 1 || (a.Length == 1 && flag != "--check" && flag != "--force"))
+        {
+            Console.Error.WriteLine("Usage: caintroller self-update [--check|--force]");
+            return 1;
+        }
+
+        string current = AppMeta.Version();
+        var info = AppUpdater.FetchLatestRelease(10000);
+        if (!AppUpdater.IsUpdateAvailable(current, info.BuildNumber, flag == "--force"))
+        {
+            if (AppUpdater.ParseBuildNumber(current) > 0)
+                Console.WriteLine("OK up to date (" + current + ")");
+            else if (flag == "--check")
+                Console.WriteLine("OK running local build (" + current + "), latest release is " + info.Name);
+            else
+                throw new InvalidOperationException("running local build (" + current + "). Use --force to install " + info.Name);
+            return 0;
+        }
+
+        if (flag == "--check")
+            Console.WriteLine("UPDATE AVAILABLE: " + info.Name + " (current: " + current + ")");
+        else
+        {
+            if (flag != "--force" && !AppUpdater.IsInstalledCopy())
+                throw new InvalidOperationException("portable copy. Replace the zip or use --force for a separate installation.");
+            string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
+            string mode;
+            try
+            {
+                mode = BridgeCore.QueryRunningMode(PipeName(), MutexName());
+                if (mode != "stopped")
+                {
+                    string stopResp;
+                    int stopRc = PipeClient.Send("stop", PipeName(), 3000, out stopResp);
+                    if (stopRc != 0 && BridgeCore.IsRunning(MutexName()))
+                        throw new InvalidOperationException("could not stop running cAIntroller (" + stopResp + ")");
+                    if (!BridgeCore.WaitUntilStopped(MutexName(), 4000))
+                        throw new InvalidOperationException("cAIntroller is still running. Finish any board update and quit before updating.");
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+                throw;
+            }
+            AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: mode == "gui", startInTray: false);
+            Console.WriteLine("OK started installer for " + info.Name);
+            if (mode == "headless")
+                Console.WriteLine("Restart 'caintroller serve' after installation.");
+            else if (mode == "unknown")
+                Console.WriteLine("Could not determine whether cAIntroller was running in GUI or console mode. Reopen cAIntroller or restart 'caintroller serve' after installation.");
+        }
+        if (info.FirmwareChanged)
+            Console.WriteLine("Board firmware also changed. Run 'caintroller update' or click Update Board after updating.");
         return 0;
     }
 
@@ -124,6 +137,7 @@ static class Program
         Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
         Console.WriteLine("caintroller stop                          stop cAIntroller");
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close cAIntroller first)");
+        Console.WriteLine("caintroller self-update [--check|--force] check for or install the newest app build");
         Console.WriteLine("caintroller version                       show which build this is");
         Console.WriteLine("caintroller rumble-test                   test the connected DualSense motors");
         Console.WriteLine("caintroller rumble-on                     turn on rumble in the BlueRetro (once)");

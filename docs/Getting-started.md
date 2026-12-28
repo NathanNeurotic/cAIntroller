@@ -46,6 +46,15 @@ Next: [give it to your agent](Using-with-agents.md).
 
 ## Updating
 
-Run the newest [cAIntroller-setup.exe](https://github.com/NathanNeurotic/cAIntroller/releases/latest/download/cAIntroller-setup.exe) — it stops the running copy and upgrades in place. For the portable zip, quit cAIntroller, download the zip again, and replace the old files. `caintroller version` shows which build you have.
+Release builds check GitHub in the background on startup. When **Check for Updates** changes to **Update to build N**, click it to upgrade and relaunch cAIntroller. The installer must match both the published SHA-256 checksum and the digest of the build you selected. If the release changed while the app was open, check again.
 
-The board only needs new firmware when the release notes say so.
+You can also check first and then start the installer from a terminal.
+
+```powershell
+caintroller self-update --check
+caintroller self-update
+```
+
+For a portable update, quit cAIntroller, download the zip again and replace the old files. Choosing the installer in the portable app or using `self-update --force` installs the rolling build separately and leaves the zip copy unchanged. The force option also permits a reinstall or downgrade. Run `caintroller version` to see which copy is on your PATH.
+
+If you run the bridge in a console, restart `caintroller serve` after installation. Finish any board update before installing. The board only needs new firmware when the release notes say so.
