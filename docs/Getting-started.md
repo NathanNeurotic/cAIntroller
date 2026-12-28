@@ -57,4 +57,4 @@ caintroller self-update
 
 For a portable update, quit cAIntroller, download the zip again and replace the old files. Choosing the installer in the portable app or using `self-update --force` installs the rolling build separately and leaves the zip copy unchanged. The force option also permits a reinstall or downgrade. Run `caintroller version` to see which copy is on your PATH.
 
-The board only needs new firmware when the release notes say so.
+If you run the bridge in a console, restart `caintroller serve` after installation. Finish any board update before installing. The board only needs new firmware when the release notes say so.

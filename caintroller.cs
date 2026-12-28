@@ -93,10 +93,12 @@ static class Program
             if (flag != "--force" && !AppUpdater.IsInstalledCopy())
                 throw new InvalidOperationException("portable copy. Replace the zip or use --force for a separate installation.");
             string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
-            string status;
-            bool wasRunning = PipeClient.Send("status", PipeName(), 500, out status) == 0;
-            AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: wasRunning, startInTray: false);
+            string mode;
+            PipeClient.Send("status mode", PipeName(), 500, out mode);
+            AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: mode == "gui", startInTray: false);
             Console.WriteLine("OK started installer for " + info.Name);
+            if (mode == "headless")
+                Console.WriteLine("Restart 'caintroller serve' after installation.");
         }
         if (info.FirmwareChanged)
             Console.WriteLine("Board firmware also changed. Run 'caintroller update' or click Update Board after updating.");

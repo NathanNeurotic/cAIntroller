@@ -1075,6 +1075,7 @@ public class BridgeCore : IDisposable
     {
         var a = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         if (a.Length == 0) return "ERROR empty command";
+        if (line == "status mode") return headless ? "headless" : "gui";
         if (a[0] == "status") return link + ", your controllers: " + LocalPads.Names();
         if (a[0] == "show")
         {

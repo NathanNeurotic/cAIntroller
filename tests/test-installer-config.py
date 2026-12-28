@@ -102,6 +102,8 @@ def test_iss_script():
     for token in required:
         assert token in text, f"installer/cAIntroller.iss missing required token: {token}"
     assert "InitializeUninstall" not in text, "uninstall must not stop running app before confirmation"
+    prepare = text.split("function PrepareToInstall", 1)[1].split("\nend;", 1)[0]
+    assert "CheckForMutexes" in prepare.split("StopRunningInstance", 1)[1], "cancelled stop must block installation"
     assert "VersionInfoVersion=" not in text, "do not set numeric VersionInfoVersion from rolling string"
 
 

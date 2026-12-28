@@ -174,7 +174,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningInstance(ExpandConstant('{app}'));
-  Result := '';
+  if CheckForMutexes('Local\cAIntroller-Bridge') then
+    Result := 'cAIntroller is still running. Finish any board update and quit before installing.'
+  else
+    Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

@@ -152,6 +152,9 @@ static class TestRunner
             int rc = PipeClient.Send("status", pipeName, 3000, out resp);
             AssertEqual(0, rc, "status rc");
             Assert(resp.StartsWith("NO BOARD"), "status starts with NO BOARD, got: " + resp);
+            AssertEqual(0, PipeClient.Send("status mode", pipeName, 3000, out resp), "GUI mode query");
+            AssertEqual("gui", resp, "a window can relaunch after self-update");
+            Assert(!showFired, "mode query keeps a hidden window in the tray");
 
             rc = PipeClient.Send("show", pipeName, 3000, out resp);
             AssertEqual(0, rc, "show rc");
@@ -174,6 +177,8 @@ static class TestRunner
             int rc = PipeClient.Send("show", pipeName2, 3000, out resp);
             AssertEqual(0, rc, "headless show rc");
             AssertEqual("OK headless", resp, "headless show reply");
+            AssertEqual(0, PipeClient.Send("status mode", pipeName2, 3000, out resp), "serve mode query");
+            AssertEqual("headless", resp, "serve must not relaunch as a GUI");
             headlessBridge.Stop();
         }
     }
