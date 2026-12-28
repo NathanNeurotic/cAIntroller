@@ -98,7 +98,7 @@ sealed class MainForm : Form
     bool allowClose;
     bool updatingControls;
     bool busyAction;
-    volatile bool checkingUpdates;
+    bool checkingUpdates;
     volatile bool flashingFirmware;
     volatile bool stateDirty = true;
 
@@ -135,7 +135,8 @@ sealed class MainForm : Form
         if (!IsHandleCreated) CreateHandle();
         bridge.Start(initialPort);
         RefreshStatusUi();
-        CheckForUpdatesAsync(userInitiated: false);
+        if (AppUpdater.ParseBuildNumber(AppMeta.Version()) > 0)
+            CheckForUpdatesAsync(userInitiated: false);
     }
 
     static Icon LoadAppIcon()
@@ -510,138 +511,101 @@ sealed class MainForm : Form
     void OnUpdateButtonClick()
     {
         if (busyAction || checkingUpdates) return;
-        if (availableUpdate != null)
-        {
-            ApplyUpdate(availableUpdate);
-            return;
-        }
-        CheckForUpdatesAsync(userInitiated: true);
+        if (availableUpdate == null) CheckForUpdatesAsync(userInitiated: true);
+        else ApplyUpdate(availableUpdate, confirm: false);
+    }
+
+    void SetUpdateOffer(ReleaseInfo info)
+    {
+        availableUpdate = info;
+        checkUpdateBtn.Text = info == null ? "Check for Updates" : "Update to build " + info.BuildNumber;
+        if (trayUpdateItem != null) trayUpdateItem.Text = checkUpdateBtn.Text;
     }
 
     void CheckForUpdatesAsync(bool userInitiated)
     {
-        if (checkingUpdates) return;
         checkingUpdates = true;
-        InvokeSafe(SetActionButtonsEnabled);
+        SetActionButtonsEnabled();
         if (userInitiated) EnqueueLocalLog("Checking for updates...");
 
         new Thread(() =>
         {
             ReleaseInfo info = null;
             string error = null;
-            try { info = AppUpdater.FetchLatestRelease(8000); }
+            try { info = AppUpdater.FetchLatestRelease(); }
             catch (Exception ex) { error = ex.GetBaseException().Message; }
 
             InvokeSafe(() =>
             {
                 checkingUpdates = false;
+                SetActionButtonsEnabled();
                 if (error != null)
                 {
                     if (userInitiated) EnqueueLocalLog("Update check failed: " + error);
-                    SetActionButtonsEnabled();
                     return;
                 }
 
                 string current = AppMeta.Version();
-                int localBuild = AppUpdater.ParseBuildNumber(current);
-                if (AppUpdater.IsUpdateAvailable(current, info.BuildNumber, force: false))
+                if (!AppUpdater.IsUpdateAvailable(current, info.BuildNumber))
                 {
-                    availableUpdate = info;
-                    checkUpdateBtn.Text = "Update to build " + info.BuildNumber;
-                    checkUpdateBtn.Font = new Font(Font, FontStyle.Bold);
-                    if (trayUpdateItem != null) trayUpdateItem.Text = "Update to build " + info.BuildNumber + "...";
-                    EnqueueLocalLog("Update available: " + info.Name + " (current: " + current + ")");
-                    if (info.FirmwareChanged)
-                        EnqueueLocalLog("Note: board firmware also changed in this build; click Update Board after updating.");
+                    if (userInitiated)
+                        EnqueueLocalLog(AppUpdater.ParseBuildNumber(current) == 0
+                            ? "Running local build (" + current + "). Latest release is " + info.Name + "."
+                            : "cAIntroller is up to date (" + current + ").");
+                    return;
+                }
 
-                    if (!userInitiated && !Visible && trayIcon != null)
-                    {
-                        try
-                        {
-                            trayIcon.ShowBalloonTip(
-                                4000,
-                                "cAIntroller update available",
-                                info.Name + " is ready. Open cAIntroller to update.",
-                                ToolTipIcon.Info);
-                        }
-                        catch { }
-                    }
-                    else if (userInitiated)
-                    {
-                        var r = MessageBox.Show(
-                            this,
-                            info.Name + " is available (current: " + current + ").\n\nDownload and install it now?",
-                            "Update Available",
-                            MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Information);
-                        if (r == DialogResult.Yes) ApplyUpdate(info);
-                    }
-                }
-                else if (userInitiated)
+                SetUpdateOffer(info);
+                EnqueueLocalLog("Update available: " + info.Name + " (current: " + current + ")");
+                if (info.FirmwareChanged)
+                    EnqueueLocalLog("Board firmware also changed. Click Update Board after updating.");
+
+                if (userInitiated && !busyAction) ApplyUpdate(info, confirm: true);
+                else if (!Visible && trayIcon != null)
                 {
-                    if (localBuild <= 0 && info.BuildNumber > 0)
-                        EnqueueLocalLog("Running local build (" + current + "); latest release is " + info.Name + ".");
-                    else
-                        EnqueueLocalLog("cAIntroller is up to date (" + current + ").");
+                    try { trayIcon.ShowBalloonTip(4000, "cAIntroller update available",
+                        info.Name + " is ready. Open cAIntroller to update.", ToolTipIcon.Info); }
+                    catch { }
                 }
-                SetActionButtonsEnabled();
             });
         }) { IsBackground = true }.Start();
     }
 
-    void ApplyUpdate(ReleaseInfo info)
+    void ApplyUpdate(ReleaseInfo info, bool confirm)
     {
-        if (busyAction || info == null) return;
-        if (flashingFirmware)
+        if (String.IsNullOrEmpty(info.SetupDigest))
         {
-            MessageBox.Show(this, "Wait for the board firmware update to finish first.", "Update in Progress", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            SetUpdateOffer(null);
+            EnqueueLocalLog("Installer or checksum unavailable. Opening the release page.");
+            try { Process.Start(AppUpdater.ReleasePage); } catch { }
             return;
         }
-        if (string.IsNullOrEmpty(info.SetupUrl) || string.IsNullOrEmpty(info.SetupSha256Url))
-        {
-            EnqueueLocalLog("Release " + info.Name + " does not include cAIntroller-setup.exe; opening releases page.");
-            try { Process.Start(info.HtmlUrl); } catch { }
-            return;
-        }
+
         if (!AppUpdater.IsInstalledCopy())
         {
-            var r = MessageBox.Show(
-                this,
-                "You are running a portable copy of cAIntroller.\n\nClick Yes to download and install " + info.Name + " using cAIntroller-setup.exe, or No to open the GitHub release page.",
-                "Update cAIntroller",
-                MessageBoxButtons.YesNoCancel,
-                MessageBoxIcon.Question);
-            if (r == DialogResult.Cancel) return;
-            if (r == DialogResult.No)
+            var choice = MessageBox.Show(this,
+                "Install " + info.Name + " separately? Your portable copy will be unchanged.\n\nChoose No to open the release page for the portable zip.",
+                "Update cAIntroller", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (choice == DialogResult.No)
             {
-                try { Process.Start(info.HtmlUrl); } catch { }
-                return;
+                try { Process.Start(AppUpdater.ReleasePage); } catch { }
             }
+            if (choice != DialogResult.Yes) return;
         }
+        else if (confirm && MessageBox.Show(this, "Download and install " + info.Name + " now?",
+                     "Update Available", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
 
         bool wasHidden = !Visible;
-        busyAction = true;
-        SetActionButtonsEnabled();
-        EnqueueLocalLog("Updating to " + info.Name + "...");
-
-        new Thread(() =>
+        SetUpdateOffer(null); // A failed download must allow a fresh check of the rolling release.
+        RunAsyncAction("Updating to " + info.Name, () =>
         {
-            try
-            {
-                string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, msg => EnqueueLocalLog("update: " + msg));
-                EnqueueLocalLog("Launching installer for " + info.Name + "...");
-                AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: true, startInTray: wasHidden);
-            }
-            catch (Exception ex)
-            {
-                EnqueueLocalLog("self-update ERROR: " + ex.GetBaseException().Message);
-                InvokeSafe(() =>
-                {
-                    busyAction = false;
-                    SetActionButtonsEnabled();
-                });
-            }
-        }) { IsBackground = true }.Start();
+            string exe = AppUpdater.DownloadAndVerifyInstaller(info, EnqueueLocalLog);
+            AppUpdater.LaunchInstallerDetached(exe, relaunchGui: true, startInTray: wasHidden);
+            // On first install there may be no installed CLI to stop the portable bridge.
+            InvokeSafe(FinishQuitAfterStop);
+            return "installer started";
+        });
     }
 
     void SetActionButtonsEnabled()
@@ -650,6 +614,7 @@ sealed class MainForm : Form
         rumbleOnBtn.Enabled = !busyAction && bridge.Link == "CONNECTED";
         updateBoardBtn.Enabled = !busyAction;
         checkUpdateBtn.Enabled = !busyAction && !checkingUpdates;
+        if (trayUpdateItem != null) trayUpdateItem.Enabled = checkUpdateBtn.Enabled;
         portCombo.Enabled = !busyAction;
         refreshPortsBtn.Enabled = !busyAction;
     }

@@ -17,7 +17,7 @@ When installed with `cAIntroller-setup.exe`, run these from any terminal while c
 | `caintroller serve [COM5]` | Runs the controller in the current console without a GUI |
 | `caintroller stop` | Stops the running cAIntroller app or `serve` |
 | `caintroller update [COM5] [FILE.bin]` | Updates the ESP32 board over USB |
-| `caintroller self-update [--check\|--force]` | Checks for or installs the newest cAIntroller release |
+| `caintroller self-update [--check\|--force]` | Starts the installer for a newer build. Use `--check` to query only or `--force` to install the current rolling build even from a local or portable copy. |
 | `caintroller version` | Shows which build you have |
 | `caintroller --help` | Prints this command list |
 

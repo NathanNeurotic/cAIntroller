@@ -46,14 +46,15 @@ Next: [give it to your agent](Using-with-agents.md).
 
 ## Updating
 
-cAIntroller checks GitHub automatically on startup and turns the **Check for Updates** button into **Update to build N** when a newer build is ready. Clicking it downloads `cAIntroller-setup.exe`, verifies its SHA-256 checksum, upgrades in place, and relaunches cAIntroller.
+Release builds check GitHub in the background on startup. When **Check for Updates** changes to **Update to build N**, click it to upgrade and relaunch cAIntroller. The installer must match both the published SHA-256 checksum and the digest of the build you selected. If the release changed while the app was open, check again.
 
-From a terminal, you can also run:
+You can also check first and then start the installer from a terminal.
 
 ```powershell
+caintroller self-update --check
 caintroller self-update
 ```
 
-(Pass `--check` to only check without installing.) For the portable zip, quit cAIntroller, download the zip again, and replace the old files. `caintroller version` shows which build you have.
+For a portable update, quit cAIntroller, download the zip again and replace the old files. Choosing the installer in the portable app or using `self-update --force` installs the rolling build separately and leaves the zip copy unchanged. The force option also permits a reinstall or downgrade. Run `caintroller version` to see which copy is on your PATH.
 
 The board only needs new firmware when the release notes say so.

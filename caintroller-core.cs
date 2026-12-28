@@ -194,47 +194,44 @@ public static class ProcessLauncher
     }
 }
 
-public class ReleaseInfo
+[DataContract]
+public sealed class ReleaseInfo
 {
-    public string Name;
-    public string Body;
-    public string HtmlUrl;
-    public int BuildNumber;
-    public string SetupUrl;
-    public string SetupSha256Url;
-    public bool FirmwareChanged;
+    [DataContract]
+    class Asset
+    {
+        [DataMember(Name = "name")] public string Name = null;
+        [DataMember(Name = "digest")] public string Digest = null;
+    }
+
+    [DataMember(Name = "name")] public string Name = null;
+    [DataMember(Name = "body")] string body = null;
+    [DataMember(Name = "assets")] Asset[] assets = null;
+
+    public int BuildNumber { get { return AppUpdater.ParseBuildNumber(Name); } }
+    public bool FirmwareChanged
+    {
+        get { return body != null && body.IndexOf("The board firmware changed", StringComparison.OrdinalIgnoreCase) >= 0; }
+    }
+
+    public string SetupDigest
+    {
+        get
+        {
+            if (assets == null || !assets.Any(a => a != null && a.Name == AppUpdater.SetupName + ".sha256")) return null;
+            var setup = assets.FirstOrDefault(a => a != null && a.Name == AppUpdater.SetupName);
+            return setup == null ? null : setup.Digest;
+        }
+    }
 }
 
 public static class AppUpdater
 {
-    public const string DefaultReleaseApiUrl = "https://api.github.com/repos/NathanNeurotic/cAIntroller/releases/tags/rolling";
-
-    [DataContract]
-    class GitHubReleaseDto
-    {
-        [DataMember(Name = "name")] public string Name = null;
-        [DataMember(Name = "body")] public string Body = null;
-        [DataMember(Name = "html_url")] public string HtmlUrl = null;
-        [DataMember(Name = "assets")] public GitHubAssetDto[] Assets = null;
-    }
-
-    [DataContract]
-    class GitHubAssetDto
-    {
-        [DataMember(Name = "name")] public string Name = null;
-        [DataMember(Name = "browser_download_url")] public string BrowserDownloadUrl = null;
-    }
-
-    public static string GetReleaseApiUrl()
-    {
-        string env = Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL");
-        return string.IsNullOrWhiteSpace(env) ? DefaultReleaseApiUrl : env.Trim();
-    }
-
-    static bool AllowLoopbackHttp()
-    {
-        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL"));
-    }
+    const string Repo = "NathanNeurotic/cAIntroller";
+    const string ReleaseApi = "https://api.github.com/repos/" + Repo + "/releases/tags/rolling";
+    public const string ReleasePage = "https://github.com/" + Repo + "/releases/tag/rolling";
+    public const string SetupName = "cAIntroller-setup.exe";
+    const string SetupUrl = "https://github.com/" + Repo + "/releases/download/rolling/" + SetupName;
 
     public static int ParseBuildNumber(string text)
     {
@@ -260,50 +257,19 @@ public static class AppUpdater
         catch { return false; }
     }
 
-    public static bool IsAllowedDownloadUrl(string url, bool allowLoopbackHttp)
+    public static ReleaseInfo ParseReleaseJson(string json)
     {
-        Uri uri;
-        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
-        if (uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)) return true;
-        if (allowLoopbackHttp && uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) && uri.IsLoopback) return true;
-        return false;
-    }
-
-    public static ReleaseInfo ParseReleaseJson(string json, bool allowLoopbackHttp = false)
-    {
-        if (string.IsNullOrWhiteSpace(json)) throw new Exception("empty release metadata");
-        GitHubReleaseDto dto;
-        var ser = new DataContractJsonSerializer(typeof(GitHubReleaseDto));
+        var ser = new DataContractJsonSerializer(typeof(ReleaseInfo));
         using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json)))
-            dto = ser.ReadObject(ms) as GitHubReleaseDto;
-        if (dto == null) throw new Exception("could not parse release metadata");
-
-        var info = new ReleaseInfo
         {
-            Name = dto.Name ?? "",
-            Body = dto.Body ?? "",
-            HtmlUrl = IsAllowedDownloadUrl(dto.HtmlUrl, allowLoopbackHttp) ? dto.HtmlUrl : "https://github.com/NathanNeurotic/cAIntroller/releases/latest",
-            BuildNumber = ParseBuildNumber(dto.Name),
-            FirmwareChanged = !string.IsNullOrEmpty(dto.Body)
-                && dto.Body.IndexOf("The board firmware changed", StringComparison.OrdinalIgnoreCase) >= 0
-        };
-        if (dto.Assets != null)
-        {
-            foreach (var a in dto.Assets)
-            {
-                if (a == null || string.IsNullOrEmpty(a.Name)) continue;
-                if (a.Name.Equals("cAIntroller-setup.exe", StringComparison.OrdinalIgnoreCase)
-                    && IsAllowedDownloadUrl(a.BrowserDownloadUrl, allowLoopbackHttp))
-                    info.SetupUrl = a.BrowserDownloadUrl;
-                else if (a.Name.Equals("cAIntroller-setup.exe.sha256", StringComparison.OrdinalIgnoreCase)
-                    && IsAllowedDownloadUrl(a.BrowserDownloadUrl, allowLoopbackHttp))
-                    info.SetupSha256Url = a.BrowserDownloadUrl;
-            }
+            var info = (ReleaseInfo)ser.ReadObject(ms);
+            if (info == null || info.BuildNumber == 0)
+                throw new InvalidDataException("release has no valid build number");
+            return info;
         }
-        return info;
     }
 
-    public static string ParseExpectedSha256(string sha256Text, string expectedFileName = "cAIntroller-setup.exe")
+    public static string ParseExpectedSha256(string sha256Text, string expectedFileName = SetupName)
     {
         if (string.IsNullOrWhiteSpace(sha256Text)) throw new Exception("empty SHA-256 checksum file");
         string firstLine = sha256Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
@@ -328,6 +294,11 @@ public static class AppUpdater
 
     static HttpWebRequest CreateRequest(string url, int timeoutMs, string accept)
     {
+#if CAINTROLLER_TESTS
+        string testUrl = Environment.GetEnvironmentVariable("CAINTROLLER_UPDATE_URL");
+        if (!String.IsNullOrEmpty(testUrl))
+            url = url == ReleaseApi ? testUrl : new Uri(new Uri(testUrl), Path.GetFileName(url)).AbsoluteUri;
+#endif
         ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
         var req = (HttpWebRequest)WebRequest.Create(url);
         req.Method = "GET";
@@ -349,31 +320,26 @@ public static class AppUpdater
 
     public static ReleaseInfo FetchLatestRelease(int timeoutMs = 8000)
     {
-        bool allowLoopback = AllowLoopbackHttp();
-        string url = GetReleaseApiUrl();
-        if (!IsAllowedDownloadUrl(url, allowLoopback))
-            throw new Exception("disallowed update URL: " + url);
-        string json = DownloadString(url, timeoutMs, "application/vnd.github+json");
-        return ParseReleaseJson(json, allowLoopback);
+        return ParseReleaseJson(DownloadString(ReleaseApi, timeoutMs, "application/vnd.github+json"));
     }
 
     public static string DownloadAndVerifyInstaller(ReleaseInfo info, Action<string> progress = null)
     {
-        if (info == null) throw new Exception("missing release info");
-        bool allowLoopback = AllowLoopbackHttp();
-        if (!IsAllowedDownloadUrl(info.SetupUrl, allowLoopback) || !IsAllowedDownloadUrl(info.SetupSha256Url, allowLoopback))
-            throw new Exception("release does not provide a valid installer and SHA-256 checksum");
+        if (info == null || string.IsNullOrEmpty(info.SetupDigest))
+            throw new InvalidDataException("release is missing the installer, digest or checksum");
 
         Action<string> emit = progress ?? (s => { });
         emit("Downloading SHA-256 checksum...");
-        string shaText = DownloadString(info.SetupSha256Url, 15000, null);
-        string expectedHash = ParseExpectedSha256(shaText, "cAIntroller-setup.exe");
+        string expectedHash = ParseExpectedSha256(DownloadString(SetupUrl + ".sha256", 15000, null));
+        // The rolling URLs can point to a different build by the time the user clicks Update.
+        if (!String.Equals(info.SetupDigest, "sha256:" + expectedHash, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("The rolling release changed. Check for updates again.");
 
         string tempExe = Path.Combine(Path.GetTempPath(), "cAIntroller-setup-" + Guid.NewGuid().ToString("N") + ".exe");
         try
         {
             emit("Downloading cAIntroller-setup.exe...");
-            var req = CreateRequest(info.SetupUrl, 60000, null);
+            var req = CreateRequest(SetupUrl, 60000, null);
             using (var resp = (HttpWebResponse)req.GetResponse())
             using (var src = resp.GetResponseStream())
             using (var dst = File.Create(tempExe))
@@ -405,7 +371,12 @@ public static class AppUpdater
             args.Add("/RELAUNCH");
             if (startInTray) args.Add("/TRAY");
         }
-        ProcessLauncher.LaunchDetachedNoInherit(installerPath, args.ToArray());
+        try { ProcessLauncher.LaunchDetachedNoInherit(installerPath, args.ToArray()); }
+        catch
+        {
+            try { File.Delete(installerPath); } catch { }
+            throw;
+        }
     }
 }
 

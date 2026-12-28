@@ -66,50 +66,40 @@ static class Program
 
     static int SelfUpdate(string[] a)
     {
-        bool checkOnly = a.Any(x => x.Equals("--check", StringComparison.OrdinalIgnoreCase));
-        bool force = a.Any(x => x.Equals("--force", StringComparison.OrdinalIgnoreCase));
+        string flag = a.Length == 0 ? "" : a[0].ToLowerInvariant();
+        if (a.Length > 1 || (a.Length == 1 && flag != "--check" && flag != "--force"))
+        {
+            Console.Error.WriteLine("Usage: caintroller self-update [--check|--force]");
+            return 1;
+        }
+
         string current = AppMeta.Version();
-        int localBuild = AppUpdater.ParseBuildNumber(current);
         var info = AppUpdater.FetchLatestRelease(10000);
-        bool newer = AppUpdater.IsUpdateAvailable(current, info.BuildNumber, force);
-
-        if (checkOnly)
+        if (!AppUpdater.IsUpdateAvailable(current, info.BuildNumber, flag == "--force"))
         {
-            if (newer)
-            {
-                Console.WriteLine("UPDATE AVAILABLE: " + info.Name + " (current: " + current + ")");
-                if (info.FirmwareChanged)
-                    Console.WriteLine("Note: the ESP32 board firmware changed in this build. Run 'caintroller update' or click Update Board after updating.");
-            }
-            else if (localBuild <= 0 && info.BuildNumber > 0)
-            {
-                Console.WriteLine("OK running local build (" + current + "); latest release is " + info.Name);
-            }
-            else
-            {
+            if (AppUpdater.ParseBuildNumber(current) > 0)
                 Console.WriteLine("OK up to date (" + current + ")");
-            }
+            else if (flag == "--check")
+                Console.WriteLine("OK running local build (" + current + "), latest release is " + info.Name);
+            else
+                throw new InvalidOperationException("running local build (" + current + "). Use --force to install " + info.Name);
             return 0;
         }
 
-        if (!newer)
+        if (flag == "--check")
+            Console.WriteLine("UPDATE AVAILABLE: " + info.Name + " (current: " + current + ")");
+        else
         {
-            if (localBuild <= 0 && info.BuildNumber > 0)
-            {
-                Console.Error.WriteLine("ERROR running local build (" + current + "); pass --force to replace it with " + info.Name);
-                return 1;
-            }
-            Console.WriteLine("OK up to date (" + current + ")");
-            return 0;
+            if (flag != "--force" && !AppUpdater.IsInstalledCopy())
+                throw new InvalidOperationException("portable copy. Replace the zip or use --force for a separate installation.");
+            string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
+            string status;
+            bool wasRunning = PipeClient.Send("status", PipeName(), 500, out status) == 0;
+            AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: wasRunning, startInTray: false);
+            Console.WriteLine("OK started installer for " + info.Name);
         }
-
-        string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
-        string statusResp;
-        bool wasRunning = PipeClient.Send("status", PipeName(), 500, out statusResp) == 0;
-        AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: wasRunning, startInTray: false);
-        Console.WriteLine("OK updating to " + info.Name);
         if (info.FirmwareChanged)
-            Console.WriteLine("Note: the ESP32 board firmware changed in this build. Run 'caintroller update' or click Update Board after updating.");
+            Console.WriteLine("Board firmware also changed. Run 'caintroller update' or click Update Board after updating.");
         return 0;
     }
 

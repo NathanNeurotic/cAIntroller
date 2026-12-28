@@ -744,15 +744,10 @@ static class TestRunner
             + "{\"name\":\"cAIntroller-setup.exe\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe\"},"
             + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"https://github.com/NathanNeurotic/cAIntroller/releases/download/rolling/cAIntroller-setup.exe.sha256\"}"
             + "]}";
-        var info = AppUpdater.ParseReleaseJson(json, allowLoopbackHttp: false);
+        var info = AppUpdater.ParseReleaseJson(json);
         AssertEqual(44, info.BuildNumber, "parsed build 44");
         AssertEqual(true, info.FirmwareChanged, "firmware changed flag");
-        Assert(info.SetupUrl.EndsWith("cAIntroller-setup.exe"), "setup url");
-        Assert(info.SetupSha256Url.EndsWith("cAIntroller-setup.exe.sha256"), "sha256 url");
-
-        string badSchemeJson = json.Replace("https://github.com", "http://evil.example");
-        var badInfo = AppUpdater.ParseReleaseJson(badSchemeJson, allowLoopbackHttp: false);
-        AssertEqual(null, badInfo.SetupUrl, "non-https asset rejected");
+        AssertEqual(null, info.SetupDigest, "an installer without a digest cannot be offered");
 
         string hex64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         AssertEqual(hex64, AppUpdater.ParseExpectedSha256(hex64.ToUpperInvariant() + "  cAIntroller-setup.exe\n", "cAIntroller-setup.exe"), "valid sha256");
@@ -772,14 +767,13 @@ static class TestRunner
         string goodHash;
         using (var sha = SHA256.Create())
             goodHash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
-        string badHash = new string('0', 64);
 
         var routes = new Dictionary<string, byte[]>();
         using (var srv = new MockHttpServer(routes))
         {
             string baseUrl = "http://127.0.0.1:" + srv.Port;
             string releaseJson = "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"ok\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":["
-                + "{\"name\":\"cAIntroller-setup.exe\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe\"},"
+                + "{\"name\":\"cAIntroller-setup.exe\",\"digest\":\"sha256:" + goodHash + "\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe\"},"
                 + "{\"name\":\"cAIntroller-setup.exe.sha256\",\"browser_download_url\":\"" + baseUrl + "/cAIntroller-setup.exe.sha256\"}"
                 + "]}";
             routes["/release"] = Encoding.UTF8.GetBytes(releaseJson);
@@ -800,14 +794,26 @@ static class TestRunner
                 }
                 finally { try { File.Delete(downloaded); } catch { } }
 
-                // Mismatched hash must throw and leave no temp file behind.
-                routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(badHash + "  cAIntroller-setup.exe\n");
+                // Mismatched payload must throw and leave no temp file behind.
+                routes["/cAIntroller-setup.exe"] = Encoding.UTF8.GetBytes("corrupted mock setup");
                 string[] before = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
                 bool mismatchThrew = false;
-                try { AppUpdater.DownloadAndVerifyInstaller(info, null); } catch { mismatchThrew = true; }
+                try { AppUpdater.DownloadAndVerifyInstaller(info, null); }
+                catch (Exception ex) { mismatchThrew = ex.Message.Contains("SHA-256 verification failed"); }
                 AssertEqual(true, mismatchThrew, "mismatched sha256 throws");
                 string[] after = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
                 AssertEqual(before.Length, after.Length, "temp file cleaned up after hash mismatch");
+
+                // A new build can replace both rolling URLs while the tray stays open.
+                byte[] next = Encoding.UTF8.GetBytes("newer mock setup");
+                routes["/cAIntroller-setup.exe"] = next;
+                using (var sha = SHA256.Create())
+                    routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(
+                        BitConverter.ToString(sha.ComputeHash(next)).Replace("-", "") + "  cAIntroller-setup.exe\n");
+                bool stale = false;
+                try { File.Delete(AppUpdater.DownloadAndVerifyInstaller(info)); }
+                catch (Exception ex) { stale = ex.Message.Contains("changed"); }
+                Assert(stale, "refuse a different build with a valid matching checksum");
             }
             finally { Environment.SetEnvironmentVariable("CAINTROLLER_UPDATE_URL", prev); }
         }
@@ -826,6 +832,14 @@ static class TestRunner
             int rc = RunExe(TestCliExe(), "self-update --check", env, out so, out se);
             AssertEqual(0, rc, "self-update --check exit 0, err=" + se);
             Assert(so.Contains("build 999"), "prints remote build 999, got: " + so);
+            foreach (string flags in new[] { "--chek", "--check --force", "--help" })
+            {
+                rc = RunExe(TestCliExe(), "self-update " + flags, env, out so, out se);
+                Assert(rc != 0 && se.Contains("Usage"), "reject invalid self-update options: " + flags + " got: " + so + se);
+            }
+            routes["/release"] = Encoding.UTF8.GetBytes("{\"name\":\"rolling\"}");
+            rc = RunExe(TestCliExe(), "self-update --check", env, out so, out se);
+            Assert(rc != 0 && se.Contains("build number"), "missing build number is an error");
         }
     }
 
