@@ -47,8 +47,8 @@ Name: "{autodesktop}\cAIntroller"; Filename: "{app}\cAIntroller-gui.exe"; Workin
 
 [Run]
 Filename: "{app}\cAIntroller-gui.exe"; Description: "Launch cAIntroller"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\cAIntroller-gui.exe"; Parameters: "--tray"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchInTray
-Filename: "{app}\cAIntroller-gui.exe"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchNormal
+Filename: "{app}\cAIntroller-gui.exe"; Parameters: "{code:RelaunchInTrayParams}"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchInTray
+Filename: "{app}\cAIntroller-gui.exe"; Parameters: "{code:RelaunchNormalParams}"; Flags: nowait postinstall skipifnotsilent; Check: ShouldRelaunchNormal
 
 [Code]
 function NormalizePathEntry(S: string): string;
@@ -209,6 +209,58 @@ end;
 function ShouldRelaunchNormal(): Boolean;
 begin
   Result := HasCmdSwitch('/RELAUNCH') and (not HasCmdSwitch('/TRAY'));
+end;
+
+function IsValidComPort(S: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if (Length(S) < 4) or (Uppercase(Copy(S, 1, 3)) <> 'COM') then
+    Exit;
+  for I := 4 to Length(S) do
+  begin
+    if (S[I] < '0') or (S[I] > '9') then
+      Exit;
+  end;
+  Result := True;
+end;
+
+function GetRelaunchPort(): string;
+var
+  I: Integer;
+  P, Val: string;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+  begin
+    P := ParamStr(I);
+    if Copy(Lowercase(P), 1, 6) = '/port=' then
+    begin
+      Val := Copy(P, 7, MaxInt);
+      if IsValidComPort(Val) then
+      begin
+        Result := Uppercase(Val);
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+function RelaunchInTrayParams(Param: string): string;
+var
+  Port: string;
+begin
+  Port := GetRelaunchPort();
+  if Length(Port) > 0 then
+    Result := '--tray ' + Port
+  else
+    Result := '--tray';
+end;
+
+function RelaunchNormalParams(Param: string): string;
+begin
+  Result := GetRelaunchPort();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

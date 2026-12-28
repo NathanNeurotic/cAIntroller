@@ -94,6 +94,11 @@ def test_iss_script():
         "ShouldRelaunchInTray",
         "/RELAUNCH",
         "/TRAY",
+        "/port=",
+        "RelaunchInTrayParams",
+        "RelaunchNormalParams",
+        "GetRelaunchPort",
+        "IsValidComPort",
         "skipifnotsilent",
         "RegWriteExpandStringValue",
         r"Software\Microsoft\Windows\CurrentVersion\Run",
@@ -132,6 +137,8 @@ def test_release_workflow():
         assert token in text, f".github/workflows/release.yml missing required token: {token}"
     assert "Copy-Item docs $d/docs -Recurse" not in text, "must not recursively copy docs/superpowers into package"
     assert "docs/*.md" in text and "docs/screen.png" in text, "must explicitly copy docs/*.md and docs/screen.png"
+    assert text.index("gh release edit rolling --draft=true") < text.index("gh release upload rolling package/* --clobber"), \
+        "must hide rolling release as draft before uploading new assets"
 
 
 def test_build_ps1_installer_switch():

@@ -94,11 +94,30 @@ static class Program
                 throw new InvalidOperationException("portable copy. Replace the zip or use --force for a separate installation.");
             string tempExe = AppUpdater.DownloadAndVerifyInstaller(info, Console.WriteLine);
             string mode;
-            PipeClient.Send("status mode", PipeName(), 500, out mode);
+            try
+            {
+                mode = BridgeCore.QueryRunningMode(PipeName(), MutexName());
+                if (mode != "stopped")
+                {
+                    string stopResp;
+                    int stopRc = PipeClient.Send("stop", PipeName(), 3000, out stopResp);
+                    if (stopRc != 0 && BridgeCore.IsRunning(MutexName()))
+                        throw new InvalidOperationException("could not stop running cAIntroller (" + stopResp + ")");
+                    if (!BridgeCore.WaitUntilStopped(MutexName(), 4000))
+                        throw new InvalidOperationException("cAIntroller is still running. Finish any board update and quit before updating.");
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+                throw;
+            }
             AppUpdater.LaunchInstallerDetached(tempExe, relaunchGui: mode == "gui", startInTray: false);
             Console.WriteLine("OK started installer for " + info.Name);
             if (mode == "headless")
                 Console.WriteLine("Restart 'caintroller serve' after installation.");
+            else if (mode == "unknown")
+                Console.WriteLine("Could not determine whether cAIntroller was running in GUI or console mode. Reopen cAIntroller or restart 'caintroller serve' after installation.");
         }
         if (info.FirmwareChanged)
             Console.WriteLine("Board firmware also changed. Run 'caintroller update' or click Update Board after updating.");

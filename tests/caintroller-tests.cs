@@ -848,6 +848,188 @@ static class TestRunner
         }
     }
 
+    static void TestInstallerArgsAndComPortValidation()
+    {
+        AssertEqual(true, AppUpdater.IsValidComPort("COM5"), "COM5 valid");
+        AssertEqual(true, AppUpdater.IsValidComPort("com12"), "com12 valid");
+        AssertEqual(false, AppUpdater.IsValidComPort("COMBO.BIN"), "COMBO.BIN invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort("COM5 /evil"), "COM5 with extra args invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort("Auto"), "Auto invalid");
+        AssertEqual(false, AppUpdater.IsValidComPort(""), "empty invalid");
+
+        string headless = string.Join(" ", AppUpdater.BuildInstallerArgs(false, false, "COM5"));
+        Assert(!headless.Contains("/RELAUNCH") && !headless.Contains("/PORT="), "headless omits relaunch and port: " + headless);
+
+        string guiPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, false, "com5"));
+        Assert(guiPort.Contains("/RELAUNCH") && !guiPort.Contains("/TRAY") && guiPort.Contains("/PORT=COM5"), "gui normal with port: " + guiPort);
+
+        string trayPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, true, "COM12"));
+        Assert(trayPort.Contains("/RELAUNCH") && trayPort.Contains("/TRAY") && trayPort.Contains("/PORT=COM12"), "gui tray with port: " + trayPort);
+
+        string guiBadPort = string.Join(" ", AppUpdater.BuildInstallerArgs(true, false, "COM5 /evil"));
+        Assert(guiBadPort.Contains("/RELAUNCH") && !guiBadPort.Contains("/PORT="), "invalid port omitted: " + guiBadPort);
+    }
+
+    static void TestCleanupStaleInstallers()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "caintroller-cleanup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string oldSetup = Path.Combine(dir, "cAIntroller-setup-old.exe");
+            string freshSetup = Path.Combine(dir, "cAIntroller-setup-fresh.exe");
+            string otherExe = Path.Combine(dir, "other.exe");
+            File.WriteAllText(oldSetup, "old");
+            File.WriteAllText(freshSetup, "fresh");
+            File.WriteAllText(otherExe, "other");
+            File.SetLastWriteTimeUtc(oldSetup, DateTime.UtcNow.AddHours(-1));
+            File.SetLastWriteTimeUtc(otherExe, DateTime.UtcNow.AddHours(-1));
+
+            AppUpdater.CleanupStaleInstallers(dir, TimeSpan.FromMinutes(10));
+            AssertEqual(false, File.Exists(oldSetup), "stale setup deleted");
+            AssertEqual(true, File.Exists(freshSetup), "fresh setup kept");
+            AssertEqual(true, File.Exists(otherExe), "unrelated exe kept");
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    static void TestQueryRunningModeAndBusyRetry()
+    {
+        string stoppedPipe = "caintroller-stopped-" + Guid.NewGuid().ToString("N");
+        string stoppedMutex = @"Local\cAIntroller-Stopped-" + Guid.NewGuid().ToString("N");
+        AssertEqual("stopped", BridgeCore.QueryRunningMode(stoppedPipe, stoppedMutex), "no mutex returns stopped");
+
+        string guiPipe = "caintroller-qgui-" + Guid.NewGuid().ToString("N");
+        string guiMutex = @"Local\cAIntroller-QGui-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(guiPipe, guiMutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire gui mutex");
+            bridge.Start("COM999");
+            AssertEqual("gui", BridgeCore.QueryRunningMode(guiPipe, guiMutex), "gui mode detected");
+            bridge.Stop();
+        }
+
+        string hlPipe = "caintroller-qhl-" + Guid.NewGuid().ToString("N");
+        string hlMutex = @"Local\cAIntroller-QHl-" + Guid.NewGuid().ToString("N");
+        using (var bridge = new BridgeCore(hlPipe, hlMutex, headless: true, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire headless mutex");
+            bridge.Start("COM999");
+            AssertEqual("headless", BridgeCore.QueryRunningMode(hlPipe, hlMutex), "headless mode detected");
+            bridge.Stop();
+        }
+
+        // Legacy bridge returning ordinary status text for "status mode" must yield "unknown".
+        string oldPipe = "caintroller-qold-" + Guid.NewGuid().ToString("N");
+        string oldMutexName = @"Local\cAIntroller-QOld-" + Guid.NewGuid().ToString("N");
+        var oldReady = new ManualResetEventSlim(false);
+        using (var held = new Mutex(true, oldMutexName))
+        {
+            var srv = new Thread(() =>
+            {
+                using (var pipe = new NamedPipeServerStream(oldPipe, PipeDirection.InOut, 1))
+                {
+                    oldReady.Set();
+                    pipe.WaitForConnection();
+                    var rd = new StreamReader(pipe);
+                    var wr = new StreamWriter(pipe);
+                    rd.ReadLine();
+                    wr.WriteLine("NO BOARD, your controllers: none");
+                    wr.Flush();
+                    pipe.WaitForPipeDrain();
+                }
+            });
+            srv.Start();
+            AssertEqual(true, oldReady.Wait(2000), "legacy mock pipe ready");
+            AssertEqual("unknown", BridgeCore.QueryRunningMode(oldPipe, oldMutexName, attempts: 2, timeoutMs: 500, retryDelayMs: 50), "legacy status reply returns unknown");
+            srv.Join(2000);
+            held.ReleaseMutex();
+        }
+
+        // Busy pipe dropping first connection should retry and succeed on second attempt.
+        string busyPipe = "caintroller-qbusy-" + Guid.NewGuid().ToString("N");
+        string busyMutexName = @"Local\cAIntroller-QBusy-" + Guid.NewGuid().ToString("N");
+        var busyReady = new ManualResetEventSlim(false);
+        using (var held = new Mutex(true, busyMutexName))
+        {
+            var srv = new Thread(() =>
+            {
+                using (var pipe1 = new NamedPipeServerStream(busyPipe, PipeDirection.InOut, 1))
+                {
+                    busyReady.Set();
+                    pipe1.WaitForConnection();
+                    // Drop first connection without writing a reply to simulate transient error/busy.
+                }
+                using (var pipe2 = new NamedPipeServerStream(busyPipe, PipeDirection.InOut, 1))
+                {
+                    pipe2.WaitForConnection();
+                    var rd = new StreamReader(pipe2);
+                    var wr = new StreamWriter(pipe2);
+                    rd.ReadLine();
+                    wr.WriteLine("gui");
+                    wr.Flush();
+                    pipe2.WaitForPipeDrain();
+                }
+            });
+            srv.Start();
+            AssertEqual(true, busyReady.Wait(2000), "busy mock pipe ready");
+            AssertEqual("gui", BridgeCore.QueryRunningMode(busyPipe, busyMutexName, attempts: 3, timeoutMs: 500, retryDelayMs: 50), "retry succeeds on second attempt");
+            srv.Join(2000);
+            held.ReleaseMutex();
+        }
+    }
+
+    static void TestCliSelfUpdateCancelledStopAbortsAndCleansTemp()
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("MZ-mock-installer-for-cancel-stop");
+        string goodHash;
+        using (var sha = SHA256.Create())
+            goodHash = BitConverter.ToString(sha.ComputeHash(payload)).Replace("-", "").ToLowerInvariant();
+
+        string pipe = "caintroller-su-cancel-" + Guid.NewGuid().ToString("N");
+        string mutex = @"Local\cAIntroller-SuCancel-" + Guid.NewGuid().ToString("N");
+
+        var routes = new Dictionary<string, byte[]>();
+        using (var srv = new MockHttpServer(routes))
+        using (var bridge = new BridgeCore(pipe, mutex, headless: false, enableLocalPads: false))
+        {
+            AssertEqual(true, bridge.TryAcquireSingleInstance(), "acquire bridge mutex");
+            bridge.OnStopRequested = () => false;
+            bridge.Start("COM999");
+
+            string baseUrl = "http://127.0.0.1:" + srv.Port;
+            routes["/release"] = Encoding.UTF8.GetBytes(
+                "{\"name\":\"cAIntroller rolling, build 999\",\"body\":\"ok\",\"html_url\":\"" + baseUrl + "/rel\",\"assets\":["
+                + "{\"name\":\"cAIntroller-setup.exe\",\"digest\":\"sha256:" + goodHash + "\"},"
+                + "{\"name\":\"cAIntroller-setup.exe.sha256\"}"
+                + "]}");
+            routes["/cAIntroller-setup.exe"] = payload;
+            routes["/cAIntroller-setup.exe.sha256"] = Encoding.UTF8.GetBytes(goodHash + "  cAIntroller-setup.exe\n");
+
+            string[] before = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+            var env = new Dictionary<string, string> {
+                { "CAINTROLLER_UPDATE_URL", baseUrl + "/release" },
+                { "CAINTROLLER_PIPE", pipe },
+                { "CAINTROLLER_MUTEX", mutex }
+            };
+            string so, se;
+            int rc = RunExe(TestCliExe(), "self-update --force", env, out so, out se);
+            Assert(rc != 0, "cancelled stop must abort self-update");
+            Assert(se.Contains("could not stop") && se.Contains("stop cancelled"), "error reports cancelled stop, got: " + se);
+
+            string[] after = Directory.GetFiles(Path.GetTempPath(), "cAIntroller-setup-*.exe");
+            AssertEqual(before.Length, after.Length, "downloaded temp installer cleaned up on cancelled stop");
+
+            string statusResp;
+            AssertEqual(0, PipeClient.Send("status", pipe, 2000, out statusResp), "bridge still running after cancelled stop");
+            bridge.OnStopRequested = () => true;
+            bridge.Stop();
+        }
+    }
+
     static int Main(string[] args)
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
@@ -875,6 +1057,10 @@ static class TestRunner
         Run("TestParseReleaseJsonAndSha256", TestParseReleaseJsonAndSha256);
         Run("TestDownloadAndVerifyInstallerEndToEnd", TestDownloadAndVerifyInstallerEndToEnd);
         Run("TestCliSelfUpdateCheckAgainstMockServer", TestCliSelfUpdateCheckAgainstMockServer);
+        Run("TestInstallerArgsAndComPortValidation", TestInstallerArgsAndComPortValidation);
+        Run("TestCleanupStaleInstallers", TestCleanupStaleInstallers);
+        Run("TestQueryRunningModeAndBusyRetry", TestQueryRunningModeAndBusyRetry);
+        Run("TestCliSelfUpdateCancelledStopAbortsAndCleansTemp", TestCliSelfUpdateCancelledStopAbortsAndCleansTemp);
         Console.WriteLine(passed + " passed, " + failed + " failed");
         return failed == 0 ? 0 : 1;
     }

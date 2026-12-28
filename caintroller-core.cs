@@ -323,10 +323,50 @@ public static class AppUpdater
         return ParseReleaseJson(DownloadString(ReleaseApi, timeoutMs, "application/vnd.github+json"));
     }
 
+    public static bool IsValidComPort(string port)
+    {
+        return !string.IsNullOrWhiteSpace(port) && Regex.IsMatch(port.Trim(), @"^COM\d+$", RegexOptions.IgnoreCase);
+    }
+
+    public static string[] BuildInstallerArgs(bool relaunchGui, bool startInTray, string comPort = null)
+    {
+        var args = new List<string> { "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES" };
+        if (relaunchGui)
+        {
+            args.Add("/RELAUNCH");
+            if (startInTray) args.Add("/TRAY");
+            if (IsValidComPort(comPort)) args.Add("/PORT=" + comPort.Trim().ToUpperInvariant());
+        }
+        return args.ToArray();
+    }
+
+    public static void CleanupStaleInstallers(string tempDir = null, TimeSpan? minAge = null)
+    {
+        string dir = string.IsNullOrWhiteSpace(tempDir) ? Path.GetTempPath() : tempDir;
+        TimeSpan threshold = minAge.HasValue ? minAge.Value : TimeSpan.FromMinutes(10);
+        try
+        {
+            if (!Directory.Exists(dir)) return;
+            DateTime now = DateTime.UtcNow;
+            foreach (string file in Directory.GetFiles(dir, "cAIntroller-setup-*.exe"))
+            {
+                try
+                {
+                    if (now - File.GetLastWriteTimeUtc(file) >= threshold)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
     public static string DownloadAndVerifyInstaller(ReleaseInfo info, Action<string> progress = null)
     {
         if (info == null || string.IsNullOrEmpty(info.SetupDigest))
             throw new InvalidDataException("release is missing the installer, digest or checksum");
+
+        CleanupStaleInstallers(minAge: TimeSpan.FromMinutes(10));
 
         Action<string> emit = progress ?? (s => { });
         emit("Downloading SHA-256 checksum...");
@@ -363,15 +403,10 @@ public static class AppUpdater
         }
     }
 
-    public static void LaunchInstallerDetached(string installerPath, bool relaunchGui, bool startInTray)
+    public static void LaunchInstallerDetached(string installerPath, bool relaunchGui, bool startInTray, string comPort = null)
     {
-        var args = new List<string> { "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES" };
-        if (relaunchGui)
-        {
-            args.Add("/RELAUNCH");
-            if (startInTray) args.Add("/TRAY");
-        }
-        try { ProcessLauncher.LaunchDetachedNoInherit(installerPath, args.ToArray()); }
+        var args = BuildInstallerArgs(relaunchGui, startInTray, comPort);
+        try { ProcessLauncher.LaunchDetachedNoInherit(installerPath, args); }
         catch
         {
             try { File.Delete(installerPath); } catch { }
@@ -592,6 +627,44 @@ public class BridgeCore : IDisposable
     {
         var inst = activeInstance;
         if (inst != null) inst.inputEvent.Set();
+    }
+
+    public static bool IsRunning(string mutexName = DefaultMutexName)
+    {
+        Mutex m;
+        if (!Mutex.TryOpenExisting(mutexName, out m)) return false;
+        try { m.Dispose(); } catch { }
+        return true;
+    }
+
+    public static string QueryRunningMode(string pipeName, string mutexName, int attempts = 3, int timeoutMs = 500, int retryDelayMs = 150)
+    {
+        if (!IsRunning(mutexName)) return "stopped";
+        for (int i = 0; i < Math.Max(1, attempts); i++)
+        {
+            string resp;
+            int rc = PipeClient.Send("status mode", pipeName, timeoutMs, out resp);
+            if (rc == 0)
+            {
+                string trimmed = (resp ?? "").Trim().ToLowerInvariant();
+                if (trimmed == "gui" || trimmed == "headless") return trimmed;
+                return "unknown";
+            }
+            if (!IsRunning(mutexName)) return "stopped";
+            if (i + 1 < attempts && retryDelayMs > 0) Thread.Sleep(retryDelayMs);
+        }
+        return IsRunning(mutexName) ? "unknown" : "stopped";
+    }
+
+    public static bool WaitUntilStopped(string mutexName = DefaultMutexName, int timeoutMs = 4000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (IsRunning(mutexName))
+        {
+            if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+            Thread.Sleep(100);
+        }
+        return true;
     }
 
     public bool TryAcquireSingleInstance()
