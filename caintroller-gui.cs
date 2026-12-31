@@ -49,7 +49,7 @@ static class GuiProgram
                 return 0;
             }
 
-            var settings = AppSettings.Load();
+            var settings = LocalPads.Settings = AppSettings.Load();
             string effectivePort = !string.IsNullOrWhiteSpace(portOverride) ? portOverride : settings.ComPort;
             using (var form = new MainForm(bridge, settings, effectivePort, startInTray, portOverride))
             {
@@ -63,6 +63,7 @@ static class GuiProgram
 sealed class MainForm : Form
 {
     const int MaxLogLines = 500;
+    const string DisablePadsText = "Disable my controllers (only the agent plays)";
 
     readonly BridgeCore bridge;
     readonly AppSettings settings;
@@ -71,7 +72,8 @@ sealed class MainForm : Form
 
     Label linkBadge;
     Label portStatusLabel;
-    Label padsLabel;
+    FlowLayoutPanel padsPanel;
+    CheckBox disablePadsChk;
     ComboBox portCombo;
     Button refreshPortsBtn;
     Button rumbleTestBtn;
@@ -89,6 +91,7 @@ sealed class MainForm : Form
 
     NotifyIcon trayIcon;
     ToolStripMenuItem trayStatusItem;
+    ToolStripMenuItem trayPadsItem;
     ToolStripMenuItem trayUpdateItem;
     System.Windows.Forms.Timer uiTimer;
 
@@ -114,8 +117,8 @@ sealed class MainForm : Form
         Text = "cAIntroller";
         Icon = appIcon;
         StartPosition = FormStartPosition.CenterScreen;
-        MinimumSize = new Size(560, 480);
-        Size = new Size(600, 520);
+        MinimumSize = new Size(560, 520);
+        Size = new Size(600, 680);
         Font = SystemFonts.MessageBoxFont;
         ShowInTaskbar = !startInTray;
 
@@ -195,15 +198,13 @@ sealed class MainForm : Form
         statusGrid.Controls.Add(portRow, 1, 1);
 
         statusGrid.Controls.Add(new Label { Text = "Controllers:", AutoSize = true, Margin = new Padding(0, 4, 8, 4) }, 0, 2);
-        padsLabel = new Label { Text = "none", AutoSize = true, MaximumSize = new Size(440, 0), Margin = new Padding(0, 4, 0, 4) };
-        statusGrid.Controls.Add(padsLabel, 1, 2);
+        padsPanel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0) };
+        statusGrid.Controls.Add(padsPanel, 1, 2);
+        disablePadsChk = new CheckBox { Text = DisablePadsText, AutoSize = true, Margin = new Padding(0, 2, 0, 2) };
+        disablePadsChk.CheckedChanged += (s, e) => { if (!updatingControls) LocalPads.Use(null, !disablePadsChk.Checked); };
+        statusGrid.Controls.Add(disablePadsChk, 1, 3);
 
         statusGroup.Controls.Add(statusGrid);
-        statusGroup.SizeChanged += (s, e) =>
-        {
-            int maxW = Math.Max(200, statusGroup.ClientSize.Width - 115);
-            if (padsLabel.MaximumSize.Width != maxW) padsLabel.MaximumSize = new Size(maxW, 0);
-        };
         root.Controls.Add(statusGroup, 0, 0);
 
         // 2. Quick actions
@@ -313,12 +314,14 @@ sealed class MainForm : Form
                 Font = new Font(menu.Font, FontStyle.Bold)
             };
             var rumbleItem = new ToolStripMenuItem("Rumble Test", null, (s, e) => RunAsyncAction("Rumble Test", () => bridge.RunRumbleTest()));
+            trayPadsItem = new ToolStripMenuItem(DisablePadsText, null, (s, e) => LocalPads.Use(null, settings.DisablePads));
             trayUpdateItem = new ToolStripMenuItem("Check for Updates", null, (s, e) => OnUpdateButtonClick());
             var quitItem = new ToolStripMenuItem("Quit", null, (s, e) => QuitCleanly());
 
             menu.Items.Add(trayStatusItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(openItem);
+            menu.Items.Add(trayPadsItem);
             menu.Items.Add(rumbleItem);
             menu.Items.Add(trayUpdateItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -724,7 +727,7 @@ sealed class MainForm : Form
 
         string active = bridge.ActivePort;
         portStatusLabel.Text = string.IsNullOrEmpty(active) ? "" : ("active: " + active);
-        padsLabel.Text = LocalPads.Names();
+        RefreshPads();
 
         SetActionButtonsEnabled();
 
@@ -736,6 +739,32 @@ sealed class MainForm : Form
         }
         if (trayStatusItem != null)
             trayStatusItem.Text = "Status: " + link;
+    }
+
+    // One box per connected controller: ticked means that the PS2 gets its input.
+    void RefreshPads()
+    {
+        updatingControls = true;
+        var names = LocalPads.Connected();
+        if (!names.SequenceEqual(padsPanel.Controls.OfType<CheckBox>().Select(c => c.Text)) || padsPanel.Controls.Count == 0)
+        {
+            foreach (var old in padsPanel.Controls.Cast<Control>().ToArray()) old.Dispose();
+            foreach (var name in names)
+            {
+                var box = new CheckBox { Text = name, AutoSize = true, Margin = new Padding(0, 2, 16, 2) };
+                box.CheckedChanged += (s, e) => { if (!updatingControls) LocalPads.Use(box.Text, box.Checked); };
+                padsPanel.Controls.Add(box);
+            }
+            if (names.Count == 0) padsPanel.Controls.Add(new Label { Text = "none", AutoSize = true, Margin = new Padding(0, 4, 0, 4) });
+        }
+        foreach (var box in padsPanel.Controls.OfType<CheckBox>())
+        {
+            box.Checked = !settings.IgnoredPads.Contains(box.Text);
+            box.Enabled = !settings.DisablePads;
+        }
+        disablePadsChk.Checked = settings.DisablePads;
+        if (trayPadsItem != null) trayPadsItem.Checked = settings.DisablePads;
+        updatingControls = false;
     }
 
     protected override void SetVisibleCore(bool value)

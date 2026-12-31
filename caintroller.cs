@@ -134,6 +134,7 @@ static class Program
         Console.WriteLine("caintroller seq BUTTON BUTTON ...         press several in order");
         Console.WriteLine("caintroller stick l|r X Y MS              tilt a stick, -100..100, then centre it");
         Console.WriteLine("caintroller release                       let go of everything");
+        Console.WriteLine("caintroller pads on|off                   let your own controllers play along, or not");
         Console.WriteLine("caintroller shot FILE.png                 save the OBS window");
         Console.WriteLine("caintroller stop                          stop cAIntroller");
         Console.WriteLine("caintroller update [COM5] [FILE.bin]      update the board (close cAIntroller first)");
@@ -148,6 +149,7 @@ static class Program
     static int Serve(string name)
     {
         bool enablePads = Environment.GetEnvironmentVariable("CAINTROLLER_DISABLE_PADS") != "1";
+        LocalPads.Settings = AppSettings.Load();
         using (var bridge = new BridgeCore(PipeName(), MutexName(), headless: true, enableLocalPads: enablePads))
         {
             if (!bridge.TryAcquireSingleInstance())

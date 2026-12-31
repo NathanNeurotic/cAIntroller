@@ -58,6 +58,8 @@ public class AppSettings
     public bool CloseToTray = true;
     public bool MinimizeToTray = true;
     public string ComPort = "Auto";
+    public volatile bool DisablePads;                   // none of the person's controllers reach the PS2
+    public volatile string[] IgnoredPads = new string[0]; // or only these do not, by name
 
     public static AppSettings Load(string path = null)
     {
@@ -81,6 +83,10 @@ public class AppSettings
                     s.MinimizeToTray = b;
                 else if (key.Equals("ComPort", StringComparison.OrdinalIgnoreCase) && val.Length > 0)
                     s.ComPort = val;
+                else if (key.Equals("DisablePads", StringComparison.OrdinalIgnoreCase) && bool.TryParse(val, out b))
+                    s.DisablePads = b;
+                else if (key.Equals("IgnoredPads", StringComparison.OrdinalIgnoreCase))
+                    s.IgnoredPads = val.Split(',').Select(n => n.Trim()).Where(n => n.Length > 0).ToArray();
             }
         }
         catch { }
@@ -96,7 +102,9 @@ public class AppSettings
         File.WriteAllLines(file, new[] {
             "CloseToTray=" + (CloseToTray ? "true" : "false"),
             "MinimizeToTray=" + (MinimizeToTray ? "true" : "false"),
-            "ComPort=" + port
+            "ComPort=" + port,
+            "DisablePads=" + (DisablePads ? "true" : "false"),
+            "IgnoredPads=" + string.Join(", ", IgnoredPads)
         });
     }
 }
@@ -1158,6 +1166,8 @@ public class BridgeCore : IDisposable
             return "OK";
         }
         if (a[0] == "stop") { Neutral(); return "OK"; }
+        if (line == "pads on" || line == "pads off") { LocalPads.Use(null, a[1] == "on"); return "OK"; }
+        if (a[0] == "pads") return "ERROR use pads on or pads off";
         if (a[0] == "rumble-test") return RunRumbleTest();
         if (link != "CONNECTED") return "ERROR BlueRetro is not connected: " + link;
         if (a[0] == "rumble-on") return RunRumbleOn();
@@ -1194,7 +1204,7 @@ public static class LocalPads
         public bool Usb, CanWrite, BluetoothEnhanced, VibrationV2;
         public int OutputReportLength, UpdateVersion;
         public byte Sequence;
-        public int LastLow = -1, LastHigh = -1;
+        public int LastLow, LastHigh;
         public bool RumbleLogged, RumbleErrorLogged;
         public readonly object OutputLock = new object();
     }
@@ -1218,21 +1228,43 @@ public static class LocalPads
         if (cb != null) cb();
     }
 
+    // Holds which controllers reach the PS2.
+    public static AppSettings Settings = new AppSettings();
+
+    static bool Used(string name) { return !Settings.DisablePads && !Settings.IgnoredPads.Contains(name); }
+
+    // Turns one controller on or off for the PS2, or all of them if name is null.
+    public static void Use(string name, bool use)
+    {
+        SetRumble(0, 0); // one that is turned off must not go on vibrating
+        if (name == null) Settings.DisablePads = !use;
+        else Settings.IgnoredPads = Settings.IgnoredPads.Where(n => n != name).Concat(use ? new string[0] : new[] { name }).ToArray();
+        try { Settings.Save(); }
+        catch (Exception e) { if (log != null) log("settings not saved: " + e.GetBaseException().Message); }
+        BridgeCore.NotifyInputChanged();
+        NotifyChanged();
+    }
+
     static readonly byte[][] xbox = new byte[4][];
+    static string XboxName(int slot) { return "Xbox pad " + (slot + 1); }
+
     public static List<byte[]> Read()
     {
-        var l = xbox.Where(x => x != null).ToList();
-        lock (sony) l.AddRange(sony.Values.Where(p => p.State != null).Select(p => p.State));
+        var l = xbox.Where((x, i) => x != null && Used(XboxName(i))).ToList();
+        lock (sony) l.AddRange(sony.Values.Where(p => p.State != null && Used(p.Name)).Select(p => p.State));
         return l;
+    }
+
+    public static List<string> Connected()
+    {
+        var n = Enumerable.Range(0, 4).Where(i => xbox[i] != null).Select(XboxName).ToList();
+        lock (sony) n.AddRange(sony.Values.Where(p => p.State != null).Select(p => p.Name));
+        return n;
     }
 
     public static string Names()
     {
-        var n = new List<string>();
-        for (int i = 0; i < 4; i++) if (xbox[i] != null) n.Add("Xbox pad " + (i + 1));
-        lock (sony) n.AddRange(sony.Values.Where(p => p.State != null).Select(p =>
-            p.Name + " [HID output " + (p.CanWrite ? "ready" : "read-only")
-            + ", " + p.OutputReportLength + " bytes, rumble V" + (p.VibrationV2 ? "2" : "1") + "]"));
+        var n = Connected().Select(name => name + (Used(name) ? "" : " (off)")).ToList();
         return n.Count == 0 ? "none" : string.Join(", ", n);
     }
 
@@ -1253,10 +1285,10 @@ public static class LocalPads
                 XState x;
                 if (XInputGetState(i, out x) != 0)
                 {
-                    if (xbox[i] != null) { if (log != null) log("Xbox pad gone"); xbox[i] = null; NotifyChanged(); }
+                    if (xbox[i] != null) { if (log != null) log(XboxName((int)i) + " gone"); xbox[i] = null; NotifyChanged(); }
                     continue;
                 }
-                if (xbox[i] == null) { if (log != null) log("Xbox pad " + (i + 1) + " found"); NotifyChanged(); }
+                bool found = xbox[i] == null;
                 int w = x.Buttons, b = 0;
                 int d = ((w & 1) != 0 ? 1 : 0) | ((w & 8) != 0 ? 2 : 0) | ((w & 2) != 0 ? 4 : 0) | ((w & 4) != 0 ? 8 : 0);
                 if ((w & 0x1000) != 0) b |= 1 << 0;   // A = cross
@@ -1273,8 +1305,9 @@ public static class LocalPads
                 if ((w & 0x0080) != 0) b |= 1 << 14;
                 var now = new byte[] { Stick(x.LX, false), Stick(x.LY, true), Stick(x.RX, false), Stick(x.RY, true),
                     BridgeCore.DirsToHat(d), (byte)b, (byte)(b >> 8) };
-                bool changed = xbox[i] == null || !now.SequenceEqual(xbox[i]);
+                bool changed = found || !now.SequenceEqual(xbox[i]);
                 xbox[i] = now;
+                if (found) { if (log != null) log(XboxName((int)i) + " found"); NotifyChanged(); }
                 if (changed) BridgeCore.NotifyInputChanged();
             }
             tick++; Thread.Sleep(4);
@@ -1385,12 +1418,15 @@ public static class LocalPads
         return ok;
     }
 
+    static Pad[] RumblePads()
+    {
+        lock (sony) return sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
+            && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid && Used(p.Name)).ToArray();
+    }
+
     public static string TestRumble()
     {
-        Pad[] pads;
-        lock (sony) pads = sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
-            && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
-        if (pads.Length == 0) return "ERROR no writable DualSense output handle is available";
+        if (RumblePads().Length == 0) return "ERROR no DualSense that is turned on here takes vibration";
 
         bool ok = true;
         try
@@ -1412,18 +1448,8 @@ public static class LocalPads
 
     public static bool SetRumble(byte lowFrequency, byte highFrequency)
     {
-        Pad[] pads;
-        lock (sony) pads = sony.Values.Where(p => p.CanWrite && p.OutputHandle != null
-            && !p.OutputHandle.IsClosed && !p.OutputHandle.IsInvalid).ToArray();
-
-        if (pads.Length == 0)
-        {
-            if (log != null) log("PS2 rumble arrived, but no writable DualSense output handle is available");
-            return false;
-        }
-
         bool allOk = true;
-        foreach (var p in pads)
+        foreach (var p in RumblePads())
         {
             lock (p.OutputLock)
             {
@@ -1543,8 +1569,10 @@ public static class LocalPads
                         || id.Contains("{00001812-0000-1000-8000-00805f9b34fb}")
                         || id.Contains("bthenum") || id.Contains("bthledevice");
                     bool usb = id.Contains("vid_054c") && !bluetoothPath;
+                    string kind = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")", name = kind;
+                    lock (sony) for (int i = 2; sony.Values.Any(s => s.Name == name); i++) name = kind + " " + i;
                     var p = new Pad {
-                        Name = "DualSense (" + (usb ? "USB" : "Bluetooth") + ")",
+                        Name = name,
                         Usb = usb, CanWrite = canWrite, OutputHandle = canWrite ? output : null
                     };
                     if (!canWrite && !ReferenceEquals(output, h)) try { output.Dispose(); } catch { }

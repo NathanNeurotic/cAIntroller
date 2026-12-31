@@ -42,6 +42,10 @@ To pair a new controller on a plug-in (HW1) BlueRetro, turn the PS2 on, hold the
 
 With BlueRetro v25.04 set to Manual, the board reconnected after all 8 restarts we tried. We changed the setting over USB, not with the web config.
 
+## My controller does nothing on the PS2
+
+Look at **Controllers** in the cAIntroller window. It must be ticked, and **Disable my controllers** must not be.
+
 ## Buttons work, but the DualSense does not vibrate
 
 With cAIntroller running, use the buttons in the cAIntroller window or any terminal (use `.\caintroller.exe` if you are running from the portable zip).

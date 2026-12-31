@@ -18,6 +18,13 @@ Connect a DualSense or Xbox controller to the PC. Your input and the agent's are
 - Buttons and directions from both are added together.
 - For each stick, whoever pushes further wins.
 
+To play a PC game while the agent works, open the cAIntroller window:
+
+- **Controllers** lists what is connected. Untick one, and the PS2 no longer gets its input.
+- **Disable my controllers** turns off all of them, also those you connect later. It is in the tray icon's menu too, and `caintroller pads off` does the same.
+
+cAIntroller remembers both. A controller that is turned off does not vibrate with the PS2 either.
+
 You can leave cAIntroller running in the system tray and use the console normally between agent sessions.
 
 ## Stay in charge

@@ -7,6 +7,7 @@ When installed with `cAIntroller-setup.exe`, run these from any terminal while c
 | `caintroller` | Opens the cAIntroller window, or restores it from the system tray |
 | `caintroller gui [--tray] [COM5]` | Opens the cAIntroller window (`--tray` starts it minimized to the tray) |
 | `caintroller status` | Shows the connection and your own controllers |
+| `caintroller pads off` | Turns off your own controllers, so that only the agent plays. `pads on` turns them on again |
 | `caintroller press BUTTON [MS]` | Presses a button, for 100 ms unless you give a time |
 | `caintroller seq BUTTON BUTTON ...` | Presses several in order |
 | `caintroller stick l X Y MS` | Tilts the left stick. Use `r` for the right one |
