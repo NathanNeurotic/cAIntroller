@@ -59,6 +59,8 @@ jobs:
           git clone -q https://github.com/darthcloud/BlueRetro.git src
           cd src
           git checkout -q d05e6ad208b8ca048771b148494e5ee17a50c44c
+          # The copy of liblfds that BlueRetro names is gone from GitHub. This one has the same commit.
+          git submodule set-url components/queue_bss/liblfds https://github.com/topecongiro/liblfds7.1.1.git
           git submodule update -q --init --recursive
           git apply ../blueretro/*.patch
       - name: Build
