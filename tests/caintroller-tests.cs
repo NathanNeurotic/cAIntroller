@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -56,21 +57,68 @@ static class TestRunner
         string path = Path.Combine(dir, "settings.ini");
         try
         {
-            var s = new AppSettings { CloseToTray = false, MinimizeToTray = false, ComPort = "COM7" };
+            var s = new AppSettings { CloseToTray = false, MinimizeToTray = false, ComPort = "COM7", DisablePads = true, IgnoredPads = new[] { "Xbox pad 1", "DualSense (USB)" } };
             s.Save(path);
             var loaded = AppSettings.Load(path);
             AssertEqual(false, loaded.CloseToTray, "roundtrip CloseToTray");
             AssertEqual(false, loaded.MinimizeToTray, "roundtrip MinimizeToTray");
             AssertEqual("COM7", loaded.ComPort, "roundtrip ComPort");
+            AssertEqual(true, loaded.DisablePads, "roundtrip DisablePads");
+            AssertEqual("Xbox pad 1|DualSense (USB)", string.Join("|", loaded.IgnoredPads), "roundtrip IgnoredPads");
 
             File.WriteAllText(path, "\n# comment\ngarbage line\nCloseToTray=notabool\nMinimizeToTray=FALSE\nComPort=   \nUnknownKey=123\n");
             var malformed = AppSettings.Load(path);
             AssertEqual(true, malformed.CloseToTray, "malformed CloseToTray falls back to default");
             AssertEqual(false, malformed.MinimizeToTray, "valid MinimizeToTray still parsed");
             AssertEqual("Auto", malformed.ComPort, "blank ComPort falls back to Auto");
+            AssertEqual(false, malformed.DisablePads, "DisablePads is off in an older settings file");
+            AssertEqual(0, malformed.IgnoredPads.Length, "an older settings file ignores no controller");
         }
         finally
         {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    // Two fake Xbox pads in the slots that the real ones use. The cross button of either would reach the PS2.
+    static void TestPadsCanBeTurnedOff()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "caintroller-pads-" + Guid.NewGuid().ToString("N"));
+        string file = Path.Combine(dir, "settings.ini"), before = Environment.GetEnvironmentVariable("CAINTROLLER_SETTINGS");
+        var slots = (byte[][])typeof(LocalPads).GetField("xbox", BindingFlags.NonPublic | BindingFlags.Static).GetValue(null);
+        string pipe = "ci-pads-" + Guid.NewGuid().ToString("N"), resp;
+        try
+        {
+            Environment.SetEnvironmentVariable("CAINTROLLER_SETTINGS", file);
+            LocalPads.Settings = new AppSettings();
+            slots[0] = new byte[] { 128, 128, 128, 128, 0, 1, 0 };
+            slots[2] = new byte[] { 128, 128, 128, 128, 0, 2, 0 };
+            AssertEqual(2, LocalPads.Read().Count, "both pads play along at first");
+
+            LocalPads.Use("Xbox pad 1", false);
+            AssertEqual(1, LocalPads.Read().Count, "only the other pad is left");
+            AssertEqual(2, (int)LocalPads.Read()[0][5], "it is the right one");
+            AssertEqual("Xbox pad 1 (off), Xbox pad 3", LocalPads.Names(), "status marks the one that is off");
+
+            using (var bridge = new BridgeCore(pipe, @"Local\" + pipe, headless: true, enableLocalPads: false))
+            {
+                bridge.Start("COM999");
+                AssertEqual(0, PipeClient.Send("pads off", pipe, 2000, out resp), "pads off works without the board");
+                AssertEqual(0, LocalPads.Read().Count, "no pad plays along");
+                AssertEqual(true, AppSettings.Load(file).DisablePads, "pads off is saved");
+                AssertEqual(0, PipeClient.Send("pads on", pipe, 2000, out resp), "pads on");
+                AssertEqual(1, LocalPads.Read().Count, "the pad turned off by itself stays off");
+                AssertEqual(1, PipeClient.Send("pads maybe", pipe, 2000, out resp), "anything else is an error");
+                bridge.Stop();
+            }
+            LocalPads.Use("Xbox pad 1", true);
+            AssertEqual(2, LocalPads.Read().Count, "both pads are back");
+        }
+        finally
+        {
+            slots[0] = slots[2] = null;
+            LocalPads.Settings = new AppSettings();
+            Environment.SetEnvironmentVariable("CAINTROLLER_SETTINGS", before);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
@@ -1034,6 +1082,7 @@ static class TestRunner
     {
         Run("TestSettingsDefaultsWhenMissing", TestSettingsDefaultsWhenMissing);
         Run("TestSettingsRoundTripAndMalformedInput", TestSettingsRoundTripAndMalformedInput);
+        Run("TestPadsCanBeTurnedOff", TestPadsCanBeTurnedOff);
         Run("TestStartupRegistryRoundTrip", TestStartupRegistryRoundTrip);
         Run("TestBridgeMutexAndAbandonedRecovery", TestBridgeMutexAndAbandonedRecovery);
         Run("TestPipeShowStopAndStatus", TestPipeShowStopAndStatus);

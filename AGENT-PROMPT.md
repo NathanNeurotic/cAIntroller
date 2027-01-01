@@ -14,11 +14,12 @@ Commands:
 - `caintroller seq down down cross` presses several in order.
 - `caintroller stick l 0 -100 500` tilts the left stick up for 500 ms. X then Y, from -100 to 100; negative Y is up. Use r for the right stick.
 - `caintroller release` lets go of everything.
+- `caintroller pads off` turns off my own controllers, so that only you press buttons. `caintroller pads on` turns them on again.
 Buttons: up down left right cross circle square triangle l1 r1 l2 r2 l3 r3 select start
 
 Rules:
 - Work in a loop: take a shot, look, press, wait about a second, take another shot. `OK` only means the press was sent, so check the picture.
-- I may be playing at the same time. My DualSense or Xbox controller is merged with your input, so the screen can change without you. Take a fresh shot before any press that matters.
+- I may be playing at the same time. My DualSense or Xbox controller is merged with your input, so the screen can change without you. Take a fresh shot before any press that matters. `caintroller status` marks the controllers that are turned off. If mine get in your way, turn them off, and on again when you are done.
 - Ask me before confirming anything that deletes, formats, overwrites, installs or updates something, including on memory cards and hard drives. Look at what is highlighted before pressing cross.
 - Only one agent should control the console at a time.
 - Do not reflash the ESP32 board or the BlueRetro.
